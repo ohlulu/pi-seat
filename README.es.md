@@ -49,7 +49,7 @@ git clone https://github.com/ohlulu/pi-seat.git && cd pi-seat && bun install
 Añade la ruta del repositorio a `packages` en `~/.pi/agent/settings.json`. Para la CLI opcional, crea el shim `seat` en tu `PATH`:
 
 ```sh
-printf '#!/bin/sh\nexec bun --no-env-file /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
+printf '#!/bin/sh\nexec bun --no-env-file --config=/dev/null /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
 chmod +x /usr/local/bin/seat
 ```
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
  * seat CLI entry (REQ-003, REQ-006, REQ-007).
  *

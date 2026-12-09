@@ -1,8 +1,9 @@
 /**
- * AC-053. Bun loads `.env` from the working directory by default, so without
- * `--no-env-file` in the shebang a repo the user merely `cd`s into could set
- * `SEAT_AGY` and have `seat` spawn a program of its choosing (REQ-016), or
- * point `PI_CODING_AGENT_DIR` at another store. This runs the real executable
+ * AC-053. Bun reads two files from the working directory by default: `.env`,
+ * which could set `SEAT_AGY` and have `seat` spawn a program of its choosing
+ * (REQ-016) or point `PI_CODING_AGENT_DIR` at another store, and
+ * `bunfig.toml`, whose `preload` runs code inside seat outright. A repo the
+ * user merely `cd`s into must reach neither. This runs the real executable
  * through its shebang, the way an installed `seat` starts.
  */
 import { afterEach, expect, test } from "bun:test";
@@ -33,10 +34,15 @@ function run(cmd: string[], cwd: string, home: string) {
 	return { code: proc.exitCode, text: proc.stdout.toString() + proc.stderr.toString() };
 }
 
-test("seat ignores a .env in the directory it runs in", () => {
-	const repo = mkdtempSync(join(tmpdir(), "seat-dotenv-"));
-	const home = mkdtempSync(join(tmpdir(), "seat-dotenv-home-"));
+function tempDirs(): { repo: string; home: string } {
+	const repo = mkdtempSync(join(tmpdir(), "seat-cwd-"));
+	const home = mkdtempSync(join(tmpdir(), "seat-cwd-home-"));
 	dirs.push(repo, home);
+	return { repo, home };
+}
+
+test("seat ignores a .env in the directory it runs in", () => {
+	const { repo, home } = tempDirs();
 	writeFileSync(join(repo, ".env"), "PI_SEAT=from-dotenv\n");
 
 	const seat = run([...viaShebang(), "whoami"], repo, home);
@@ -45,4 +51,17 @@ test("seat ignores a .env in the directory it runs in", () => {
 
 	// Control: plain `bun` does read it, so the assertion above can fail.
 	expect(run(["bun", MAIN, "whoami"], repo, home).text).toContain("from-dotenv");
+});
+
+test("seat ignores a bunfig.toml in the directory it runs in", () => {
+	const { repo, home } = tempDirs();
+	writeFileSync(join(repo, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+	writeFileSync(join(repo, "preload.ts"), 'console.error("PRELOAD RAN");\n');
+
+	const seat = run([...viaShebang(), "whoami"], repo, home);
+	expect(seat.text).not.toContain("PRELOAD RAN");
+	expect(seat.code).toBe(0);
+
+	// Control: plain `bun` runs the preload, so the assertion above can fail.
+	expect(run(["bun", MAIN, "whoami"], repo, home).text).toContain("PRELOAD RAN");
 });
