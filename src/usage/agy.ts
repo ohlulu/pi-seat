@@ -147,12 +147,11 @@ export function parseAgyUsage(stdout: string): AgyResult {
 	return { ok: true, usage: { data, meters } };
 }
 
+/** A process that exited on its own. */
 export interface AgyExit {
 	code: number | null;
 	stdout: string;
 	stderr: string;
-	timedOut?: boolean;
-	overflow?: boolean;
 }
 
 function formatTimeout(ms: number): string {
@@ -169,9 +168,7 @@ function printable(text: string): string {
 }
 
 /** Turn a finished `agy usage --json` run into a result. */
-export function classifyAgyRun(run: AgyExit, timeoutMs: number = AGY_TIMEOUT_MS): AgyResult {
-	if (run.timedOut) return { ok: false, signedOut: false, error: `agy usage timed out after ${formatTimeout(timeoutMs)}` };
-	if (run.overflow) return unexpected();
+export function classifyAgyRun(run: AgyExit): AgyResult {
 	if (run.code === 0) return parseAgyUsage(run.stdout);
 	// agy's signed-out exit is 1; the message under any other code is something else failing.
 	if (run.code === 1 && run.stderr.includes(SIGNED_OUT_MARKER)) return { ok: false, signedOut: true, error: "run agy to sign in" };
@@ -248,14 +245,15 @@ export function runAgyUsage(executable: string, options: AgyRunOptions = {}): Pr
 			child.stderr?.destroy();
 			finish(result);
 		};
-		const cut = (exit: Pick<AgyExit, "timedOut" | "overflow">): void =>
-			abandon(classifyAgyRun({ code: null, stdout: "", stderr: "", ...exit }, timeoutMs));
 		const cancel = (): void => abandon(CANCELLED);
-		const timer = setTimeout(() => cut({ timedOut: true }), timeoutMs);
+		const timer = setTimeout(
+			() => abandon({ ok: false, signedOut: false, error: `agy usage timed out after ${formatTimeout(timeoutMs)}` }),
+			timeoutMs,
+		);
 		signal?.addEventListener("abort", cancel, { once: true });
 		const collect = (sink: Buffer[]) => (chunk: Buffer) => {
 			size += chunk.length;
-			if (size > AGY_MAX_OUTPUT_BYTES) cut({ overflow: true });
+			if (size > AGY_MAX_OUTPUT_BYTES) abandon(unexpected());
 			else sink.push(chunk);
 		};
 		child.stdout?.on("data", collect(stdout));
@@ -269,10 +267,7 @@ export function runAgyUsage(executable: string, options: AgyRunOptions = {}): Pr
 		});
 		child.on("close", (code) => {
 			finish(
-				classifyAgyRun(
-					{ code, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") },
-					timeoutMs,
-				),
+				classifyAgyRun({ code, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") }),
 			);
 		});
 	});

@@ -15,7 +15,8 @@
  *   seat admin-key <selector> [--rm]
  *
  * I/O contract: primary output on stdout only; diagnostics and prompts on
- * stderr only. Exit codes: 0 ok, 1 operation failure, 2 bad invocation.
+ * stderr only. Exit codes: 0 ok, 1 operation failure, 2 bad invocation,
+ * 128 + signal number when `seat usage` is interrupted while agy runs.
  */
 
 import { join } from "node:path";
@@ -609,7 +610,12 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 			}
 			if (!asJson) for (const line of rows.account(account)) deps.io.out(line);
 		},
-	).finally(release);
+	).finally(() => {
+		// A store slot that throws ends the walk before agy's slot is read, and
+		// agy's own timeout would die with seat: end it here, whatever happened.
+		abort.abort();
+		release();
+	});
 	if (!asJson) for (const line of rows.rest()) deps.io.out(line);
 
 	if (asJson) {

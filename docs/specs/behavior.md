@@ -174,11 +174,11 @@ CLI synopsis 與 I/O 契約（與 Python 版一致）：
 | `seat rm <selector> [--force\|--no-input]` | 刪除 profile |
 | `seat rename <old-selector> <new-label>` | 改名；old selector 決定 provider |
 
-Primary output 只走 stdout；diagnostics 與 prompts 只走 stderr。Exit codes：0 成功、1 operation failure、2 usage error。
+Primary output 只走 stdout；diagnostics 與 prompts 只走 stderr。Exit codes：0 成功、1 operation failure、2 usage error；`seat usage` 在 agy 執行中被 SIGINT／SIGTERM／SIGHUP 中斷時是 128 + signal 編號（[AC-054](#req-016-antigravity-quota-through-the-agy-cli)）。
 
 `seat status --plain` 契約：Anthropic-only、每列恰四個 tab-separated 欄位、無 header；`active` 表示本 process 的有效 Anthropic named selection（pin 優先於 default）；built-in login 時無 active row。Provider-aware 狀態由 human-readable status 與 `--json` 提供。
 
-Report structure（human-readable usage 專用；`--json` 是機器契約，不帶任何 chrome）：帳號 SHALL be grouped into one section per provider, in `PROVIDER_IDS` order。每個 section 由一列 header（`ANTHROPIC · <effective selection>`）與一列 rule 開頭，header 使用與 `seat status` 相同的 selection 措辭（`<label> (pin|default)` 或 `Pi built-in login`）。Section SHALL be emitted for every provider, including one with no account to meter — 選擇狀態本身就是該 section 要傳達的資訊。Section 內，該 provider 的 effective selection SHALL be the first account；其餘帳號維持 store 順序，built-in snapshot 殿後。
+Report structure（human-readable usage 專用；`--json` 是機器契約，不帶任何 chrome）：帳號 SHALL be grouped into one section per provider, in `PROVIDER_IDS` order。每個 section 由一列 header（`ANTHROPIC · <effective selection>`）與一列 rule 開頭，header 使用與 `seat status` 相同的 selection 措辭（`<label> (pin|default)` 或 `Pi built-in login`）。Section SHALL be emitted for every provider, including one with no account to meter — 選擇狀態本身就是該 section 要傳達的資訊。Section 內，該 provider 的 effective selection SHALL be the first account；其餘帳號維持 store 順序，built-in snapshot 殿後。Provider sections 之後可以再接一個唯讀的 Antigravity section，header 是 `ANTIGRAVITY · agy CLI login`，只在找得到 agy 時出現（[REQ-016](#req-016-antigravity-quota-through-the-agy-cli)）。
 
 The CLI MAY refresh an expired stored credential on demand through the [REQ-005](#req-005-single-flight-refresh) path — dormant profile 的 usage 不再因 access token 過期而缺席。auth.json 的內建登入 credential 過期時，CLI SHALL NOT refresh it（那是 Pi 的 grant），僅提示。
 

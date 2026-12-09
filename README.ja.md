@@ -14,6 +14,7 @@
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono)（Anthropic または OpenAI Codex の OAuth ログイン済み）
 - 任意：[Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)（`agy` 1.5.22 以降）— Antigravity 利用枠セクション用
+- Linux で任意の CLI を使う場合は GNU coreutils 8.30 以降の `env`（shebang が `env -S` を使うため）。macOS はそのままで動作します
 
 ## インストール
 
@@ -48,7 +49,7 @@ git clone https://github.com/ohlulu/pi-seat.git && cd pi-seat && bun install
 `~/.pi/agent/settings.json` の `packages` にリポジトリのパスを追加します。任意の CLI を使う場合は、`PATH` 上に `seat` シムを作成します:
 
 ```sh
-printf '#!/bin/sh\nexec bun /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
+printf '#!/bin/sh\nexec bun --no-env-file /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
 chmod +x /usr/local/bin/seat
 ```
 

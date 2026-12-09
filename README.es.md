@@ -14,6 +14,7 @@ Gestor de múltiples cuentas para [Pi](https://github.com/badlogic/pi-mono): cam
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono) con sesión OAuth de Anthropic u OpenAI Codex
 - Opcional: la [CLI de Antigravity](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 o posterior), para la sección de cuota de Antigravity
+- En Linux, para la CLI opcional, `env` de GNU coreutils 8.30 o posterior (su shebang usa `env -S`); en macOS funciona tal cual
 
 ## Instalación
 
@@ -48,7 +49,7 @@ git clone https://github.com/ohlulu/pi-seat.git && cd pi-seat && bun install
 Añade la ruta del repositorio a `packages` en `~/.pi/agent/settings.json`. Para la CLI opcional, crea el shim `seat` en tu `PATH`:
 
 ```sh
-printf '#!/bin/sh\nexec bun /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
+printf '#!/bin/sh\nexec bun --no-env-file /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
 chmod +x /usr/local/bin/seat
 ```
 

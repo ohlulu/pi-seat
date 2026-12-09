@@ -179,15 +179,6 @@ describe("classifyAgyRun", () => {
 			error: "agy usage exited with code 3: upstream said Bearer <redacted>",
 		});
 	});
-
-	test("timeout and runaway output", () => {
-		expect(classifyAgyRun({ code: null, stdout: "", stderr: "", timedOut: true }, 30_000)).toEqual({
-			ok: false,
-			signedOut: false,
-			error: "agy usage timed out after 30s",
-		});
-		expect(classifyAgyRun({ code: null, stdout: "", stderr: "", overflow: true }).ok).toBe(false);
-	});
 });
 
 describe("runAgyUsage", () => {
@@ -207,6 +198,13 @@ describe("runAgyUsage", () => {
 	test("signed out", async () => {
 		const agy = fakeAgy('echo "Error: Please sign in to view account usage." >&2; exit 1');
 		expect(await runAgyUsage(agy)).toEqual({ ok: false, signedOut: true, error: "run agy to sign in" });
+	});
+
+	test("runaway output is cut off at 4 MB instead of being buffered", async () => {
+		const agy = fakeAgy("head -c 5000000 /dev/zero; exec sleep 30");
+		const started = Date.now();
+		expect(await runAgyUsage(agy)).toEqual({ ok: false, signedOut: false, error: "unexpected agy usage output" });
+		expect(Date.now() - started).toBeLessThan(5_000);
 	});
 
 	test("a hung agy is killed at the timeout", async () => {

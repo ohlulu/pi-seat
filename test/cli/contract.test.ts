@@ -174,6 +174,24 @@ describe("usage", () => {
 		expect(located.count).toBe(1);
 	});
 
+	test("AC-054: a walk that throws still ends a running agy", async () => {
+		let signal: AbortSignal | undefined;
+		const cli = makeCli({
+			// Hangs until aborted, with a cap so a regression fails instead of hanging the suite.
+			agy: (s) =>
+				new Promise((resolve) => {
+					signal = s;
+					const done = () => resolve({ ok: false, signedOut: false, error: "agy usage cancelled" });
+					s?.addEventListener("abort", done);
+					setTimeout(done, 2_000);
+				}),
+		});
+		// A directory where auth.json should be: the walk's built-in slot throws.
+		cli.deps.authPath = mkdtempSync(join(fixtureDir, "auth-dir-"));
+		expect(await cli.run("usage")).toBe(1);
+		expect(signal?.aborted).toBe(true);
+	});
+
 	test("REQ-016: agy signed out exits 0; a broken agy exits 1 and says why on stderr", async () => {
 		const signedOut = makeCli({ agy: async () => ({ ok: false, signedOut: true, error: "run agy to sign in" }) });
 		expect(await signedOut.run("usage", "--json")).toBe(0);

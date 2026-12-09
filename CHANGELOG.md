@@ -8,7 +8,7 @@
 
 ### Changed
 
-- `seat` no longer loads a `.env` file from the directory it runs in. Bun reads one by default, which let any repo you `cd` into set `SEAT_AGY`, `PI_SEAT` or `PI_CODING_AGENT_DIR` for seat. The executable now starts with `#!/usr/bin/env -S bun --no-env-file`, which needs macOS or GNU coreutils 8.30 or later (AC-053).
+- `seat` no longer loads a `.env` file from the directory it runs in. Bun reads one by default, which let any repo you `cd` into set `SEAT_AGY`, `PI_SEAT` or `PI_CODING_AGENT_DIR` for seat. The executable now starts with `#!/usr/bin/env -S bun --no-env-file`, which needs macOS or GNU coreutils 8.30 or later (AC-053). A from-source `seat` shim calls bun directly and skips the shebang, so change it to `exec bun --no-env-file /path/to/pi-seat/src/cli/main.ts "$@"`.
 
 ## [0.7.1] - 2026-11-10
 

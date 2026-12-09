@@ -14,6 +14,7 @@ Gestionnaire multi-comptes pour [Pi](https://github.com/badlogic/pi-mono) : basc
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono) avec une connexion OAuth Anthropic ou OpenAI Codex
 - Optionnel : la [CLI Antigravity](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 ou plus récent), pour la section de quota Antigravity
+- Sous Linux, pour la CLI optionnelle, `env` de GNU coreutils 8.30 ou plus récent (son shebang utilise `env -S`) ; macOS fonctionne tel quel
 
 ## Installation
 
@@ -48,7 +49,7 @@ git clone https://github.com/ohlulu/pi-seat.git && cd pi-seat && bun install
 Ajoutez le chemin du dépôt à `packages` dans `~/.pi/agent/settings.json`. Pour la CLI optionnelle, créez le shim `seat` dans votre `PATH` :
 
 ```sh
-printf '#!/bin/sh\nexec bun /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
+printf '#!/bin/sh\nexec bun --no-env-file /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
 chmod +x /usr/local/bin/seat
 ```
 

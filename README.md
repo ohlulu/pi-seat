@@ -14,6 +14,7 @@ Named multi-account manager for [Pi](https://github.com/badlogic/pi-mono) — sw
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono) with Anthropic and/or OpenAI Codex OAuth login
 - Optional: the [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 or later), for the Antigravity quota section
+- On Linux, `env` from GNU coreutils 8.30 or later for the optional CLI (its shebang uses `env -S`); macOS works as is
 
 ## Install
 
@@ -48,7 +49,7 @@ git clone https://github.com/ohlulu/pi-seat.git && cd pi-seat && bun install
 Add the repo path to `packages` in `~/.pi/agent/settings.json`. For the optional CLI, put a `seat` shim on your `PATH`:
 
 ```sh
-printf '#!/bin/sh\nexec bun /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
+printf '#!/bin/sh\nexec bun --no-env-file /path/to/pi-seat/src/cli/main.ts "$@"\n' > /usr/local/bin/seat
 chmod +x /usr/local/bin/seat
 ```
 

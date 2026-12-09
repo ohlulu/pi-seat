@@ -884,4 +884,21 @@ describe("REQ-016: the agy row in the view", () => {
 		h.view.dispose();
 		expect(signals[1]!.aborted).toBe(true);
 	});
+
+	test("AC-054: a walk that throws ends agy instead of leaving it to its timeout", async () => {
+		let signal: AbortSignal | undefined;
+		const h = makeView({
+			// A directory where auth.json should be: the walk's built-in slot throws.
+			auth: mkdtempSync(join(fixtureDir, "auth-dir-")),
+			agy: (s) =>
+				new Promise((resolve) => {
+					signal = s;
+					s!.addEventListener("abort", () => resolve({ ok: false, signedOut: false, error: "agy usage cancelled" }));
+				}),
+		});
+		h.view.start();
+		await h.settle();
+		expect(h.view.render(100).join("\n")).toContain("seat: ");
+		expect(signal?.aborted).toBe(true);
+	});
 });

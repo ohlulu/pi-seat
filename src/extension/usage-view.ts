@@ -247,6 +247,8 @@ export class UsageView {
 			this.accounts = accounts;
 		} catch (error) {
 			if (this.disposed || generation !== this.generation) return;
+			// The walk gave up before agy's slot: nobody will read agy's answer.
+			abort.abort();
 			this.error = error instanceof Error ? error.message : String(error);
 		}
 		// Placed after the catch, not on the success path: a walk that throws
