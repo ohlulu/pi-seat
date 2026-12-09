@@ -6,13 +6,14 @@ Gestor de múltiples cuentas para [Pi](https://github.com/badlogic/pi-mono): cam
 
 - **Perfiles con nombre** — `work`, `personal`, `team`… cada uno con su propio grant OAuth en un almacén exclusivo. El `auth.json` de Pi nunca se modifica. Un perfil de Anthropic puede guardar en su lugar una API key de la Console, así que pasar del uso del plan a la facturación por API es un solo comando.
 - **Fijación por sesión** — ejecuta dos sesiones de Pi con dos cuentas distintas a la vez mediante la variable de entorno `PI_SEAT`.
-- **Medidores de uso** — barras de uso de 5 horas y semanales para cada perfil, directamente en la CLI. El color refleja el ritmo de consumo, no el nivel: rojo cuando al ritmo actual se superará el límite antes de que se reinicie la ventana, amarillo cuando queda justo y verde cuando sobra margen.
+- **Medidores de uso** — barras de uso de 5 horas y semanales para cada perfil, directamente en la CLI. El color refleja el ritmo de consumo, no el nivel: rojo cuando al ritmo actual se superará el límite antes de que se reinicie la ventana, amarillo cuando queda justo y verde cuando sobra margen. Con la CLI oficial de Antigravity instalada, también aparece su cuota de Gemini.
 - **Fail-closed** — si una credencial no puede refrescarse y verificarse, se abortan los turnos de ese proveedor. Ninguna petición viaja con una cuenta obsoleta o equivocada, y un perfil muerto nunca bloquea un turno que corre en otro proveedor.
 
 ## Requisitos
 
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono) con sesión OAuth de Anthropic u OpenAI Codex
+- Opcional: la [CLI de Antigravity](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 o posterior), para la sección de cuota de Antigravity
 
 ## Instalación
 
@@ -122,6 +123,12 @@ seat admin-key console                # Admin key desde stdin sin eco, verificad
 La fecha solo indica el día de reinicio, sea pasada o futura: el 9 de noviembre, `11/27/2026` cuenta del 27 de octubre al 27 de noviembre. Cada ciclo empieza a las 00:00 en la zona horaria de la máquina que ejecutó `since`, y un mes sin ese día se reinicia el último día. Una Admin key pertenece a una sola organización de Console, así que cada perfil con API key lleva la suya: dos API keys de dos organizaciones necesitan dos Admin keys. Créala en Console, en Settings → Admin keys; la Admin API solo está disponible para cuentas de organización, no individuales. Se guarda en `seat.json` junto a las demás credenciales, nunca se imprime, solo sirve para listar las keys de la organización y leer el gasto, y se elimina con `seat admin-key console --rm`. Los datos de gasto de Anthropic llegan con hasta 24 horas de retraso (normalmente menos de 4), por eso se muestra la hora de los datos. Dentro de Pi, `/seat since` y `/seat admin-key` hacen lo mismo.
 
 pi-seat 0.6.0 o anterior no puede leer un store con un ciclo o una Admin key: antes de bajar de versión, ejecuta `seat since <label> --clear` y `seat admin-key <label> --rm` para cada perfil.
+
+### Cuota de Antigravity
+
+Si la [CLI oficial de Antigravity](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 o posterior) está instalada, la vista de uso y `seat` terminan con una sección `ANTIGRAVITY` para la cuenta de Google con la que `agy` haya iniciado sesión: Gemini de 5 horas y semanal, Argon semanal cuando tu plan lo informa, y la cuota de Claude/GPT dentro de Antigravity. Las ventanas sin usar muestran 0% sin hora de reinicio.
+
+Seat la lee solo ejecutando `agy usage --json`, que no consume ningún turno de modelo, cada vez que abres la vista, pulsas `r` o ejecutas `seat`. Nunca lee los tokens de agy ni llama por su cuenta a los endpoints de Google. La sección es de solo lectura: cambia de cuenta de Google en agy, no con `/seat use`. Si agy no tiene sesión iniciada, muestra `run agy to sign in` y el código de salida sigue en 0; si agy es demasiado antiguo, tarda más de 30 segundos o responde algo ilegible, `seat` termina con código 1. `seat usage --json` añade el `command.data` del propio agy bajo `antigravity`. `SEAT_AGY=off` oculta la sección y `SEAT_AGY=/ruta/a/agy` indica un binario concreto.
 
 ## Diseño de seguridad
 

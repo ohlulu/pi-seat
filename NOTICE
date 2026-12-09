@@ -35,3 +35,6 @@ pi-coding-agent: dist/utils/open-browser.js adapted into src/extension/open-brow
 openusage (https://github.com/robinebers/openusage, MIT, Copyright (c) 2026 Robin Ebers):
 Sources/OpenUsage/Support/Pace.swift ported into src/usage/pace.ts — burn-rate
 thresholds, minimum-elapsed floor and near-empty distrust guard (DEC-012)
+Sources/OpenUsage/Providers/Antigravity/AntigravityCLI.swift and
+AntigravityUsageMapper.swift adapted into src/usage/agy.ts — the agy usage
+bucket table, minimum version, stderr signatures and timeout (DEC-018)

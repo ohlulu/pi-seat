@@ -6,13 +6,14 @@
 
 - **命名 profile** — `work`、`personal`、`team`…每個 profile 持有獨立的 OAuth grant，存放在獨佔 store，永不寫入 Pi 的 `auth.json`。Anthropic profile 也可以改存 Console API key，在方案用量與 API 計費之間切換只要一個指令。
 - **Session pin** — 透過 `PI_SEAT` 環境變數，同時開兩個 Pi session 各用不同帳號。
-- **用量圖表** — 每個 profile 的 5 小時與每週用量 bar，CLI 直接呈現。顏色看的是消耗速度而不是用量高低：照目前速度會在重置前超支就是紅色，接近超支是黃色，還有餘裕是綠色。
+- **用量圖表** — 每個 profile 的 5 小時與每週用量 bar，CLI 直接呈現。顏色看的是消耗速度而不是用量高低：照目前速度會在重置前超支就是紅色，接近超支是黃色，還有餘裕是綠色。裝了官方 Antigravity CLI 的話，Gemini 額度也一起顯示。
 - **Fail-closed** — credential 無法 refresh 並驗證時，跑在該 provider 上的 turn 直接中止，絕不讓請求騎在過期或錯誤的帳號上；壞掉的 profile 也擋不住跑在其他 provider 上的 turn。
 
 ## 需求
 
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono)，並已用 Anthropic 或 OpenAI Codex OAuth 登入
+- 選配：[Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)（`agy` 1.5.22 以上），用於 Antigravity 額度區塊
 
 ## 安裝
 
@@ -122,6 +123,12 @@ seat admin-key console                # 從 stdin 讀 Admin key 並關閉 echo�
 日期只用來指定每月幾號 reset，過去或未來的日期都一樣：11/9 輸入 `11/27/2026`，算的是 10/27 到 11/27。每期從執行 `since` 那台機器所在時區的 00:00 開始；當月沒有那一天時，在當月最後一天 reset。Admin key 屬於單一 Console organization，所以每個 API-key profile 各自綁一把：分屬兩個 organization 的 API key 需要兩把 Admin key。到 Console 的 Settings → Admin keys 建立；Admin API 只開放給 organization 帳號，個人帳號不能用。它和其他 credential 一起存在 `seat.json`，永不印出，只用來列出 organization 的 key 和讀取花費，`seat admin-key console --rm` 即可刪除。Anthropic 的花費資料最多延遲 24 小時（通常 4 小時內），所以畫面會顯示資料時間。在 Pi 裡用 `/seat since` 與 `/seat admin-key` 效果相同。
 
 設定過週期或 Admin key 的 store，pi-seat 0.6.0 以前的版本無法讀取：降版前請對每個 profile 執行 `seat since <label> --clear` 與 `seat admin-key <label> --rm`。
+
+### Antigravity 額度
+
+裝了官方 [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)（`agy` 1.5.22 以上）時，用量畫面與 `seat` 最後會多一個 `ANTIGRAVITY` 區塊，顯示 `agy` 目前登入的那個 Google 帳號：Gemini 5 小時與每週額度、方案有回報時的 Argon 每週額度，以及 Antigravity 裡 Claude/GPT 的額度。還沒用過的窗顯示 0%，不顯示重置時間。
+
+Seat 只透過執行 `agy usage --json` 讀取（不消耗任何 model turn），時機是開啟用量畫面、按 `r`、或執行 `seat`。它不讀 agy 的 token，也不自己呼叫 Google 的 endpoint。這個區塊是唯讀的：要換 Google 帳號請在 agy 裡切換，`/seat use` 管不到它。agy 未登入時顯示 `run agy to sign in`，exit code 維持 0；agy 版本太舊、超過 30 秒沒回應、或輸出無法解析時，`seat` 以 exit 1 結束。`seat usage --json` 會在 `antigravity` 底下附上 agy 自己的 `command.data`。`SEAT_AGY=off` 可隱藏這個區塊，`SEAT_AGY=/path/to/agy` 可指定要用的執行檔。
 
 ## 安全設計
 

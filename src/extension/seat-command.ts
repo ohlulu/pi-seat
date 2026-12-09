@@ -33,6 +33,7 @@ import {
 	setCycle,
 	useSelection,
 } from "./commands.ts";
+import type { AgyRunner } from "../usage/agy.ts";
 import { parseCycleDate } from "../usage/cycle.ts";
 
 export interface SeatCommandDeps {
@@ -52,6 +53,8 @@ export interface SeatCommandDeps {
 	openBrowser?: BrowserOpener;
 	/** Zone recorded by `since` (REQ-014); defaults to the system zone. */
 	timeZone?: string;
+	/** `agy usage` for the Antigravity section (REQ-016); absent hides it. */
+	agy?: AgyRunner;
 }
 
 const SUBCOMMANDS = new Set(["use", "login", "rm", "rename", "since", "admin-key", "status", "whoami", "usage", "help"]);
@@ -131,6 +134,7 @@ async function showUsage(ctx: ExtensionCommandContext, deps: SeatCommandDeps): P
 					pins: deps.pins,
 					refreshFor: (provider) => toRefreshCallback(adapterFor(deps.adapters, provider)),
 					...(deps.fetchOptions !== undefined ? { fetchOptions: deps.fetchOptions } : {}),
+					...(deps.agy !== undefined ? { agy: deps.agy } : {}),
 				},
 				{ onChange: () => tui.requestRender(), onClose: () => done(undefined) },
 			);

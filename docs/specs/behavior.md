@@ -278,6 +278,24 @@ WHERE an API-key profile ([REQ-013](#req-013-anthropic-api-key-profiles)) has a 
 | AC-048 | 週期已開始，profile 有 Admin key，cost API 回兩列 `"1234.000000"` 與 `"1000.000000"` | `seat`、`/seat` | 該列顯示 `spent $22.34 since …` 與 reset 日、資料時間；沒有 billing 連結；其他帳號照常渲染 |
 | AC-049 | 缺 Admin key、hint 比對到零個或多個 key、cost API 401 | `seat` | 該列顯示對應說明，exit 1，輸出不含任何 key；未設週期的 API-key profile 照舊零 request、exit 0 |
 
+### REQ-016: Antigravity quota through the agy CLI
+
+WHERE the official Antigravity CLI (`agy`) is installed, the CLI and the usage view SHALL also show the Antigravity quota of the account `agy` itself is signed into, as a read-only section after the store providers. 動機：Gemini 的額度也是 5h + weekly 兩個窗，跟 Claude、Codex 放在同一個畫面才看得出這一輪該用哪個 provider。
+
+- Source：唯一來源是執行 `agy usage --json`，讀 `command.data.groups[].buckets[]`，不讀 `response` 文字表格。Seat SHALL NEVER read agy's OAuth tokens or call Google's internal endpoints itself：把 agy 的 credential 拿到別的工具用違反 Antigravity ToS §6（[architecture.md §DEC-018](../architecture.md#dec-018-antigravity-只透過官方-agy-cli-讀取)）。這個指令不跑 model（實測 `num_turns: 0`、token 用量全為 0）。
+- Scope：唯讀。Seat 不存 Antigravity credential，沒有 login、`use`、pin，也不管多個 Google 帳號；切換帳號在 agy 裡做。`PROVIDER_IDS`、store schema 與 `seat status --plain` 不變。
+- When：跟其他帳號同一個時機——開 view、在 view 裡按 `r`、執行 `seat` / `seat usage`。沒有背景 polling，也沒有 cache（同 [DEC-011](../architecture.md#dec-011-usage-walk-分兩階段credential-序列endpoint-併發) 對 usage cache 的判斷）。`agy usage` 在 walk 的 endpoint 階段與其他帳號併發；實測一次約 2.3s，timeout 30s。
+- Locating：`PATH` 上第一個可執行的 `agy`，再依序找 `~/.local/bin/agy`、`/opt/homebrew/bin/agy`、`/usr/local/bin/agy`。都找不到時沒有 Antigravity section、不 spawn 任何東西。`SEAT_AGY=off`（或 `0`、`false`、`no`）關掉這個 section；`SEAT_AGY=<path>` 指定執行檔。agy 以使用者自己的環境執行（所以讀到的是它自己的登入），stdin 關閉，並帶 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，讓一次 usage 讀取不會觸發 agy 自我更新。
+- Display：section header 是 `ANTIGRAVITY · agy CLI login`，底下一列帳號 `agy`（輸出沒有 email 或方案名稱）。Meter 是已知的 bucket，依序為 `gemini-5h`、`gemini-weekly`、`gemini-argon-wtu-weekly`（只出現在部分 Pro 帳號）、`3p-5h`、`3p-weekly`，標籤是 `Gemini 5h`、`Gemini weekly`、`Argon weekly`、`Claude 5h`、`Claude weekly`，窄版 label 欄改用 `G 5h`、`G weekly`、`A weekly`、`C 5h`、`C weekly`。有回報就畫，包含未使用的 bucket。用量是 `(1 − remaining_fraction) × 100`；`disabled: true` 的 bucket 不畫；不認得的 bucket id 不畫但留在 `--json`。`reset_time` 是 Unix epoch（未使用的 bucket）時不顯示 reset 欄，也不算 pace。窗長來自 `window`（5h / 7d），所以 [REQ-011](#req-011-pace-coloured-meters) 的 pace 顏色照常適用。這列永遠亮點（agy 用的就是這個帳號），失敗時除外。
+- View：游標可以停在 `agy` 列。`enter` 只在狀態列說明 Antigravity 跟著 agy 自己的登入、要在 agy 切換；`x` 只說明沒有 banked reset。兩者都不寫 store、不發 request、不重跑 agy。
+- `--json`：成功時多一個 `antigravity` key，內容是驗證過的 `command.data`（其他 key 也是各自 provider 的原始 payload）。未登入或失敗時沒有這個 key。
+- Failure：agy 以 exit 1 並在 stderr 說 `Please sign in to view account usage` 時，該列是 `signed out`，提示 `run agy to sign in`，不算 failure（跟 Pi 內建 token 過期一樣是使用者要處理的狀態）。下列狀況則算 failure（CLI exit 1），該列用一行說明取代 meter：agy 太舊而認不得 `usage`（`needs agy 1.5.22 or later`）、其他非 0 exit（引用 stderr 第一行，經 redaction）、timeout、無法解析的輸出、已知 bucket 格式不符（window 不對、`remaining_fraction` 不在 0–1、reset 時間無法解析、重複 id），以及一個已知 bucket 都沒有。已知 bucket 有任何一個格式不符時整份拒絕：只畫一部分的 block 會看起來像完整的。
+
+| AC | Given | When | Then |
+|---|---|---|---|
+| AC-051 | agy 已安裝且已登入，回報 Gemini 與 Claude/GPT 兩組、Claude/GPT 兩個 bucket 未使用 | `seat`、`seat usage --json`、`/seat`；在 view 的 `agy` 列按 `enter` 與 `x` | 最後一個 section 是 `ANTIGRAVITY · agy CLI login`，底下 `● agy` 與依序的 `Gemini 5h`、`Gemini weekly`、`Claude 5h`、`Claude weekly`；未使用的兩列 0% 且沒有 reset 欄；2–200 欄寬無列溢出；`--json` 的 `antigravity` 等於 agy 的 `command.data`；`enter` 與 `x` 只顯示說明，store 不變、零 request、agy 只跑過一次；找不到 agy 或 `SEAT_AGY=off` 時沒有這個 section 且不 spawn |
+| AC-052 | agy 未登入；或 agy 太舊、卡住超過 timeout、輸出無法解析 | `seat usage`、`seat usage --json` | 未登入：`○ agy · signed out` 與 `run agy to sign in`，exit 0；其他：`agy · unavailable` 與原因，exit 1，`--json` 的原因在 stderr；任何情況都不讀 agy 的 token、不打 Google endpoint |
+
 ## Non-functional
 
 - NFR-001: CLI 冷啟至 `--plain` 輸出 process-cold p95 ≤ 150ms（hyperfine 量測，repo 內提供 benchmark command；prompt segment 可用性；bun 執行）。

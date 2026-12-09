@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- The usage view and `seat` show Antigravity quota when the official Antigravity CLI (`agy` 1.5.22 or later) is installed. A last `ANTIGRAVITY · agy CLI login` section lists one `agy` row for whichever Google account agy is signed into, with `Gemini 5h`, `Gemini weekly`, `Argon weekly` (when the plan reports it), `Claude 5h` and `Claude weekly`, coloured by burn rate like the other meters. A window agy has not used yet shows 0% and no reset time. Seat reads it only by running `agy usage --json`, which uses no model turn, whenever the view opens, `r` is pressed, or `seat` runs. Seat never reads agy's tokens and never calls Google's endpoints itself. The row is read-only: switch Google accounts in agy, and `enter` or `x` on it only says so. A signed-out agy shows `run agy to sign in` and keeps the exit code at 0. An agy too old for `usage`, a run past 30 seconds, or output seat cannot read shows the reason and makes `seat` exit 1. `seat usage --json` adds agy's `command.data` under `antigravity`. With no agy on the machine nothing changes. `SEAT_AGY=off` hides the section, and `SEAT_AGY=/path/to/agy` picks the binary (REQ-016, DEC-018).
+
 ## [0.7.1] - 2026-11-10
 
 ### Fixed

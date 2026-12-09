@@ -6,13 +6,14 @@
 
 - **名前付きプロファイル** — `work`、`personal`、`team`… 各プロファイルは専用ストア内に独立した OAuth グラントを保持します。Pi の `auth.json` には一切書き込みません。Anthropic プロファイルには代わりに Console の API キーも保存でき、プラン利用枠と API 課金の切り替えはコマンド一つです。
 - **セッション固定** — 環境変数 `PI_SEAT` で、2 つの Pi セッションを別々のアカウントで同時に実行できます。
-- **使用量メーター** — 各プロファイルの 5 時間・週間使用量バーを CLI に表示します。バーの色は使用量ではなく消費ペースを表します。現在のペースでリセット前に上限を超える見込みなら赤、際どければ黄、余裕があれば緑です。
+- **使用量メーター** — 各プロファイルの 5 時間・週間使用量バーを CLI に表示します。バーの色は使用量ではなく消費ペースを表します。現在のペースでリセット前に上限を超える見込みなら赤、際どければ黄、余裕があれば緑です。公式の Antigravity CLI がインストールされていれば、Gemini の利用枠も表示されます。
 - **フェイルクローズド** — クレデンシャルのリフレッシュと検証に失敗した場合、そのプロバイダで実行中のターンを中止します。古い、または誤ったアカウントでリクエストが送られることはなく、死んだプロファイルが他のプロバイダでのターンをブロックすることもありません。
 
 ## 必要条件
 
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono)（Anthropic または OpenAI Codex の OAuth ログイン済み）
+- 任意：[Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)（`agy` 1.5.22 以降）— Antigravity 利用枠セクション用
 
 ## インストール
 
@@ -122,6 +123,12 @@ seat admin-key console                # Admin key を echo なしの stdin か�
 日付はリセット日を指定するだけで、過去でも未来でも同じ意味です。11/9 に `11/27/2026` を指定すると 10/27〜11/27 を集計します。各サイクルは `since` を実行したマシンのタイムゾーンで 00:00 に始まり、その日がない月は月末日にリセットされます。Admin key は 1 つの Console organization に属するため、API キーのプロファイルごとに設定します。2 つの organization のキーには Admin key が 2 本必要です。Console の Settings → Admin keys で作成してください。Admin API は organization アカウントだけが使え、個人アカウントでは使えません。ほかの認証情報と同じく `seat.json` に保存され、表示されることはなく、organization のキー一覧と使用額の取得にだけ使われます。`seat admin-key console --rm` で削除できます。Anthropic の使用額データは最大 24 時間（通常 4 時間以内）遅れるため、データ時刻を表示します。Pi の中では `/seat since` と `/seat admin-key` が同じ働きをします。
 
 サイクルか Admin key を設定した store は pi-seat 0.6.0 以前では読めません。ダウングレード前に各プロファイルで `seat since <label> --clear` と `seat admin-key <label> --rm` を実行してください。
+
+### Antigravity の利用枠
+
+公式の [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)（`agy` 1.5.22 以降）がインストールされていると、使用量ビューと `seat` の末尾に `ANTIGRAVITY` セクションが追加され、`agy` がサインインしている Google アカウントの利用枠を表示します。Gemini の 5 時間枠と週間枠、プランが報告する場合は Argon の週間枠、そして Antigravity 内の Claude/GPT の利用枠です。未使用の枠は 0% で、リセット時刻は表示されません。
+
+Seat はビューを開いたとき、`r` を押したとき、`seat` を実行したときに `agy usage --json` を実行して読み取るだけです（モデルのターンは消費しません）。agy のトークンを読むことも、Google のエンドポイントを自分で呼ぶこともありません。このセクションは読み取り専用です。Google アカウントの切り替えは agy 側で行い、`/seat use` では切り替えられません。agy が未サインインなら `run agy to sign in` と表示され、終了コードは 0 のままです。agy が古すぎる、30 秒以上応答しない、出力を解析できない場合は `seat` が終了コード 1 で終わります。`seat usage --json` は agy 自身の `command.data` を `antigravity` に含めます。`SEAT_AGY=off` でセクションを非表示にでき、`SEAT_AGY=/path/to/agy` で使用するバイナリを指定できます。
 
 ## 安全設計
 

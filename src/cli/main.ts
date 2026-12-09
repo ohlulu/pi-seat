@@ -45,7 +45,8 @@ import {
 } from "../extension/api-key.ts";
 import { parseCycleDate } from "../usage/cycle.ts";
 import type { UsageFetchOptions } from "../usage/fetch.ts";
-import { UsageReportRows, collectUsage, selectionSummary, usageSections } from "../usage/report.ts";
+import { ANTIGRAVITY, envAgyRunner, type AgyRunner } from "../usage/agy.ts";
+import { UsageReportRows, collectUsage, sectionSelection, selectionSummary, usageSections } from "../usage/report.ts";
 import type { RenderOptions } from "../usage/render.ts";
 import pkg from "../../package.json" with { type: "json" };
 
@@ -85,6 +86,8 @@ export interface CliDeps {
 	timeZone?: string;
 	/** Admin-key live-check URL override, for tests. */
 	adminVerifyUrl?: string;
+	/** `agy usage` (REQ-016); absent hides the Antigravity section. */
+	agy?: AgyRunner;
 }
 
 export function defaultDeps(): CliDeps {
@@ -117,7 +120,13 @@ export function defaultDeps(): CliDeps {
 		},
 		termWidth: process.stdout.columns || Number(process.env["COLUMNS"]) || 80,
 		color: Boolean(process.stdout.isTTY) && process.env["NO_COLOR"] === undefined,
+		...agyDeps(process.env),
 	};
+}
+
+function agyDeps(env: Record<string, string | undefined>): { agy?: AgyRunner } {
+	const agy = envAgyRunner(env);
+	return agy !== undefined ? { agy } : {};
 }
 
 async function readStdinLine(): Promise<string | undefined> {
@@ -551,7 +560,7 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 	const renderOptions: RenderOptions = { color: deps.color && !asJson, now: deps.now ?? (() => new Date()) };
 	// Provider sections come from the same snapshot as the walk, so a header can
 	// never describe a selection the bars underneath do not belong to.
-	const sections = usageSections(store, pins);
+	const sections = usageSections(store, pins, { antigravity: deps.agy !== undefined });
 	const rows = new UsageReportRows(sections, deps.termWidth, renderOptions);
 
 	// REQ-006: every stored profile, the built-in login credential, and Codex.
@@ -569,12 +578,14 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 			refreshFor: (provider) => toRefreshCallback(adapterFor(deps.adapters, provider)),
 			...(deps.fetchOptions !== undefined ? { fetchOptions: deps.fetchOptions } : {}),
 			...(deps.now !== undefined ? { now: deps.now } : {}),
+			...(deps.agy !== undefined ? { agy: deps.agy } : {}),
 		},
 		(account) => {
 			if (!account.result.ok && account.result.failed) {
 				failed = true;
 				if (asJson) {
-					const who = account.kind === "builtin" ? `${account.name} built-in` : account.name;
+					const who =
+						account.kind === "builtin" && account.provider !== ANTIGRAVITY ? `${account.name} built-in` : account.name;
 					deps.io.err(`seat: ${who}: unavailable — ${account.result.hint}`);
 					return;
 				}
@@ -588,7 +599,7 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 		const json: Record<string, unknown> = {};
 		for (const provider of PROVIDER_IDS) {
 			const mine = accounts.filter((a) => a.provider === provider);
-			const selection = sections.find((s) => s.provider === provider)?.selection;
+			const selection = sectionSelection(sections, provider);
 			// The label the selection NAMES, not the one that happened to answer: a
 			// default pointing at a deleted profile is what the runtime fails closed
 			// on, so reporting null there would read as "built-in is active".
@@ -608,6 +619,9 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 				json[provider] = builtinUsageJson;
 			}
 		}
+		// agy's own `command.data`, as the other keys carry their provider's payload.
+		const agy = accounts.find((a) => a.provider === ANTIGRAVITY);
+		if (agy?.result.ok === true) json[ANTIGRAVITY] = agy.result.usage;
 		deps.io.out(JSON.stringify(json, null, 2));
 	}
 	return failed ? EXIT_FAIL : EXIT_OK;

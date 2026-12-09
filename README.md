@@ -6,13 +6,14 @@ Named multi-account manager for [Pi](https://github.com/badlogic/pi-mono) — sw
 
 - **Named profiles** — `work`, `personal`, `team`… each holding its own OAuth grant in an exclusive store. Pi's own `auth.json` is never written. An Anthropic profile can hold a Console API key instead, so switching between plan usage and API billing is one command.
 - **Session pinning** — run two Pi sessions on two different accounts at the same time via the `PI_SEAT` env var.
-- **Usage meters** — 5-hour and weekly usage bars for every profile, right in the CLI. Bars are coloured by burn rate, not level: red when the current pace projects past the limit before the window resets, yellow when it is close, green when there is room to spare.
+- **Usage meters** — 5-hour and weekly usage bars for every profile, right in the CLI. Bars are coloured by burn rate, not level: red when the current pace projects past the limit before the window resets, yellow when it is close, green when there is room to spare. With the official Antigravity CLI installed, its Gemini quota shows up too.
 - **Fail-closed** — if a credential cannot be refreshed and verified, turns on that provider abort. No request ever rides a stale or wrong account, and a dead profile never blocks a turn running on another provider.
 
 ## Requirements
 
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono) with Anthropic and/or OpenAI Codex OAuth login
+- Optional: the [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 or later), for the Antigravity quota section
 
 ## Install
 
@@ -122,6 +123,12 @@ seat admin-key console                # Admin key from stdin with echo off, chec
 The date only names the reset day, past or future: on Nov 9, `11/27/2026` counts Oct 27 to Nov 27. Each window starts at 00:00 in the time zone of the machine that ran `since`, and a month without that day resets on its last day. An Admin key belongs to one Console organization, so each API-key profile carries its own: API keys in two organizations need two Admin keys. Create one in the Console under Settings → Admin keys; the Admin API is only available to organization accounts, not individual ones. It is stored in `seat.json` beside the other credentials, never printed, used only to list the organization's keys and read cost, and removed with `seat admin-key console --rm`. Anthropic's cost data lags by up to 24 hours (usually under 4), which is why the data time is shown. `/seat since` and `/seat admin-key` do the same inside Pi.
 
 A store with a cycle or an Admin key cannot be read by pi-seat 0.6.0 or older: run `seat since <label> --clear` and `seat admin-key <label> --rm` for each profile before downgrading.
+
+### Antigravity quota
+
+If the official [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 or later) is installed, the usage view and `seat` end with an `ANTIGRAVITY` section for whichever Google account `agy` is signed into: Gemini 5-hour and weekly, Argon weekly when your plan reports it, and the Claude/GPT quota inside Antigravity. Untouched windows show 0% with no reset time.
+
+Seat reads it only by running `agy usage --json`, which uses no model turn, each time you open the view, press `r`, or run `seat`. It never reads agy's tokens and never calls Google's endpoints itself. The section is read-only: switch Google accounts in agy, not with `/seat use`. A signed-out agy says `run agy to sign in` and leaves the exit code at 0; an agy that is too old, hangs past 30 seconds, or answers with something unreadable makes `seat` exit 1. `seat usage --json` adds agy's own `command.data` under `antigravity`. `SEAT_AGY=off` hides the section, and `SEAT_AGY=/path/to/agy` points seat at a specific binary.
 
 ## How it stays safe
 

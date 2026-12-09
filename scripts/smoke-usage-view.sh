@@ -63,8 +63,13 @@ for _ in $(seq 1 50); do [[ -s "$SANDBOX/port" ]] && break; sleep 0.1; done
 [[ -s "$SANDBOX/port" ]] || fail "mock usage endpoint did not start"
 PORT=$(cat "$SANDBOX/port")
 
-tmux new-session -d -s "$SESSION" -x 100 -y 30 \
-	"PI_CODING_AGENT_DIR='$SANDBOX' SEAT_CLAUDE_USAGE_URL='http://127.0.0.1:$PORT/claude' \
+# REQ-016: a stand-in agy replays a recorded `agy usage --json`, so the smoke
+# never runs the machine's real agy against a real Google account.
+printf '#!/bin/sh\ncat %s\n' "'$PWD/test/fixtures/agy-usage.json'" > "$SANDBOX/agy"
+chmod 755 "$SANDBOX/agy"
+
+tmux new-session -d -s "$SESSION" -x 100 -y 40 \
+	"PI_CODING_AGENT_DIR='$SANDBOX' SEAT_CLAUDE_USAGE_URL='http://127.0.0.1:$PORT/claude' SEAT_AGY='$SANDBOX/agy' \
 	 pi -ne -e ./src/extension/index.ts --no-session"
 
 wait_for() { # pattern, seconds
@@ -95,10 +100,13 @@ done
 	tmux capture-pane -p -t "$SESSION" >&2
 	fail "the usage view never opened"
 }
+# agy is the last account in the walk, so its meters mean the load finished.
+wait_for "Gemini weekly" 15 || { tmux capture-pane -p -t "$SESSION" >&2; fail "the agy meters are missing"; }
 PANE=$(tmux capture-pane -p -t "$SESSION")
 grep -qF "█" <<<"$PANE" || { echo "$PANE" >&2; fail "no meter bars in the view"; }
 grep -qF "42%" <<<"$PANE" || { echo "$PANE" >&2; fail "the mocked percentage is missing"; }
 grep -qF "ANTHROPIC · work (default)" <<<"$PANE" || { echo "$PANE" >&2; fail "provider section header is missing"; }
+grep -qF "ANTIGRAVITY · agy CLI login" <<<"$PANE" || { echo "$PANE" >&2; fail "the Antigravity section is missing"; }
 grep -qi "exceeds terminal width" <<<"$PANE" && { echo "$PANE" >&2; fail "renderer reported an overflowing row"; }
 
 # AC-023 in a REAL terminal: only here do actual arrow-key bytes reach

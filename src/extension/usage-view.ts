@@ -33,6 +33,7 @@ import type { StoreSchedule } from "../store/scheduler.ts";
 import { decodeStore } from "../store/storage.ts";
 import { redactTokenText } from "../store/redact.ts";
 import { cellClip, stripAnsi, visibleCellWidth } from "../usage/cells.ts";
+import { ANTIGRAVITY } from "../usage/agy.ts";
 import {
 	UsageReportRows,
 	collectUsage,
@@ -69,6 +70,9 @@ export const RESET_CHECKING_TEXT = "checking resets…";
 export const RESET_REDEEMING_TEXT = "using reset…";
 export const RESET_CONFIRM_TITLE = "Use this reset? It cannot be undone.";
 export const RESET_CONFIRM_LEGEND = "y use reset · n/esc keep it";
+/** The agy row is read-only (REQ-016): seat neither stores nor switches that login. */
+export const AGY_NO_SWITCH_TEXT = "Antigravity follows agy's own login — switch accounts in agy";
+export const AGY_NO_RESETS_TEXT = "Antigravity has no banked resets";
 
 /**
  * The reset flow for one account (REQ-012). `confirm` holds the credential the
@@ -204,7 +208,7 @@ export class UsageView {
 			if (this.disposed || generation !== this.generation) return;
 			// Sections are pure over that snapshot, so the headers are on screen from
 			// the first frame instead of arriving with the slowest account.
-			this.sections = usageSections(this.store, this.deps.pins);
+			this.sections = this.sectionsFor(this.store);
 			const accounts = await collectUsage({ ...this.deps, store: this.store }, (account) => {
 				// A reload started (or the view closed) while this fetch was in
 				// flight: its accounts belong to a screen nobody is looking at.
@@ -271,6 +275,11 @@ export class UsageView {
 	private async startReset(): Promise<void> {
 		const account = this.accounts[this.selected];
 		if (account === undefined) return;
+		if (account.provider === ANTIGRAVITY) {
+			this.status = `${account.name}: ${AGY_NO_RESETS_TEXT}`;
+			this.changed();
+			return;
+		}
 		const generation = (this.resetGeneration += 1);
 		this.reset = { phase: "checking", account };
 		this.status = undefined;
@@ -339,6 +348,11 @@ export class UsageView {
 	private async applySelection(): Promise<void> {
 		const account = this.accounts[this.selected];
 		if (account === undefined) return;
+		if (account.provider === ANTIGRAVITY) {
+			this.status = `${account.name}: ${AGY_NO_SWITCH_TEXT}`;
+			this.changed();
+			return;
+		}
 		const name = account.kind === "builtin" ? DEFAULT_KEYWORD : account.label;
 		if (name === undefined) return;
 		try {
@@ -348,7 +362,7 @@ export class UsageView {
 			}));
 			if (this.disposed) return;
 			this.store = store;
-			this.sections = usageSections(this.store, this.deps.pins);
+			this.sections = this.sectionsFor(this.store);
 			this.status = describeUseResult(result, this.deps.pins);
 		} catch (error) {
 			if (this.disposed) return;
@@ -446,6 +460,10 @@ export class UsageView {
 		if (this.disposed) return;
 		this.invalidate();
 		this.hooks.onChange();
+	}
+
+	private sectionsFor(store: SeatStore): UsageSection[] {
+		return usageSections(store, this.deps.pins, { antigravity: this.deps.agy !== undefined });
 	}
 
 	private renderOptions(): RenderOptions {

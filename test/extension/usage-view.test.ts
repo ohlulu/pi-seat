@@ -20,6 +20,8 @@ import type { RefreshCallback } from "../../src/store/refresh.ts";
 import { createStoreSchedule } from "../../src/store/scheduler.ts";
 import { SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "../../src/usage/render.ts";
 import {
+	AGY_NO_RESETS_TEXT,
+	AGY_NO_SWITCH_TEXT,
 	IDLE_TICK_MS,
 	LOADING_TEXT,
 	MARK_SELECTED,
@@ -35,6 +37,8 @@ import {
 	type UsageViewDeps,
 } from "../../src/extension/usage-view.ts";
 import { CODEX_RESET_CONSUME_URL, CODEX_RESET_CREDITS_URL } from "../../src/usage/resets.ts";
+import { parseAgyUsage, type AgyRunner } from "../../src/usage/agy.ts";
+import { readFileSync } from "node:fs";
 
 const FRESH = Date.UTC(2026, 0, 15, 12, 0, 0) + 3_600_000;
 const NOW = () => new Date(Date.UTC(2026, 0, 15, 12, 0, 0));
@@ -115,6 +119,7 @@ function makeView(
 		clock?: { ms: number };
 		/** Routes REQ-012's reset endpoints; usage requests still reach the fixture server. */
 		fetchImpl?: typeof fetch;
+		agy?: AgyRunner;
 	} = {},
 ): Harness {
 	const backend = new InMemorySeatStorageBackend();
@@ -160,6 +165,7 @@ function makeView(
 			...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
 		},
 		resetRequestId: () => "req-view-1",
+		...(options.agy !== undefined ? { agy: options.agy } : {}),
 		color: options.color ?? false,
 		now: () => new Date(harness.clock.ms),
 		timeZone: "UTC",
@@ -792,5 +798,45 @@ describe("REQ-012: a banked reset is redeemed from the view, behind an inline co
 		const text = h.view.render(40).join("\n");
 		expect(text).toContain("use by Jan 22 00:00");
 		expect(text).toContain(RESET_CONFIRM_LEGEND);
+	});
+});
+
+describe("REQ-016: the agy row in the view", () => {
+	const AGY_FIXTURE = readFileSync(join(import.meta.dir, "../fixtures/agy-usage.json"), "utf8");
+
+	test("renders last; enter and x on it only explain, touching neither the store nor the network", async () => {
+		let runs = 0;
+		const h = makeView({
+			auth: emptyAuthPath,
+			agy: async () => {
+				runs += 1;
+				return parseAgyUsage(AGY_FIXTURE);
+			},
+		});
+		h.view.start();
+		await h.settle();
+		const lines = h.view.render(100);
+		expect(lines).toContain("ANTIGRAVITY · agy CLI login");
+		expect(lines.some((l) => l.includes("Gemini weekly"))).toBe(true);
+		expect(runs).toBe(1);
+
+		for (let i = 0; i < 5; i += 1) h.view.handleInput("\x1b[B"); // clamped onto the last row: agy
+		expect(marked(h.view.render(100))[0]!.slice(MARK_SELECTED.length).trim()).toBe("● agy");
+		const before = fetches;
+		const store = JSON.stringify(h.backend.read((c) => decodeStore(c)));
+
+		h.view.handleInput("\r");
+		await h.settle();
+		expect(h.view.render(100).join("\n")).toContain(`agy: ${AGY_NO_SWITCH_TEXT}`);
+
+		h.view.handleInput("x");
+		await h.settle();
+		const after = h.view.render(100);
+		expect(after.join("\n")).toContain(`agy: ${AGY_NO_RESETS_TEXT}`);
+		expect(after.join("\n")).not.toContain(RESET_CONFIRM_LEGEND);
+
+		expect(fetches).toBe(before);
+		expect(runs).toBe(1);
+		expect(JSON.stringify(h.backend.read((c) => decodeStore(c)))).toBe(store);
 	});
 });

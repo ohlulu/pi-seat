@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
 import { asOAuth } from "../helpers/credentials.ts";
+import { parseAgyUsage, type AgyRunner } from "../../src/usage/agy.ts";
+import { readFileSync } from "node:fs";
 
 const FRESH = Date.now() + 3_600_000;
 
@@ -67,6 +69,7 @@ function makeCli(
 		empty?: boolean;
 		codexDefault?: string;
 		auth?: Record<string, unknown>;
+		agy?: AgyRunner;
 	} = {},
 ): Cli {
 	const backend = new InMemorySeatStorageBackend();
@@ -128,6 +131,7 @@ function makeCli(
 		termWidth: 80,
 		color: false,
 		fetchOptions: { claudeUrl: options.claude ?? claudeUrl, codexUrl },
+		...(options.agy !== undefined ? { agy: options.agy } : {}),
 	};
 	return cli;
 }
@@ -137,6 +141,30 @@ function storedDefault(cli: Cli): string | undefined {
 }
 
 describe("usage", () => {
+	test("REQ-016: agy's command.data under `antigravity` in --json; the section closes the human report", async () => {
+		const fixture = readFileSync(join(import.meta.dir, "../fixtures/agy-usage.json"), "utf8");
+		const cli = makeCli({ agy: async () => parseAgyUsage(fixture) });
+		expect(await cli.run("usage", "--json")).toBe(0);
+		const doc = JSON.parse(cli.out.join("\n")) as Record<string, any>;
+		expect(doc["antigravity"]).toEqual(JSON.parse(fixture).command.data);
+
+		const human = makeCli({ agy: async () => parseAgyUsage(fixture) });
+		expect(await human.run()).toBe(0);
+		const at = human.out.indexOf("ANTIGRAVITY · agy CLI login");
+		expect(at).toBeGreaterThan(human.out.indexOf("OPENAI-CODEX · Pi built-in login"));
+		expect(human.out.slice(at).some((l) => l.includes("Gemini weekly"))).toBe(true);
+	});
+
+	test("REQ-016: agy signed out exits 0; a broken agy exits 1 and says why on stderr", async () => {
+		const signedOut = makeCli({ agy: async () => ({ ok: false, signedOut: true, error: "run agy to sign in" }) });
+		expect(await signedOut.run("usage", "--json")).toBe(0);
+		expect(JSON.parse(signedOut.out.join("\n"))["antigravity"]).toBeUndefined();
+
+		const broken = makeCli({ agy: async () => ({ ok: false, signedOut: false, error: "needs agy 1.5.22 or later" }) });
+		expect(await broken.run("usage", "--json")).toBe(1);
+		expect(broken.errs).toContain("seat: agy: unavailable — needs agy 1.5.22 or later");
+	});
+
 	test("legacy `seat usage --json`: valid JSON on stdout, exit 0", async () => {
 		const cli = makeCli();
 		expect(await cli.run("usage", "--json")).toBe(0);

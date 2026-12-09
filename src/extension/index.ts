@@ -23,6 +23,7 @@ import { createStoreSchedule } from "../store/scheduler.ts";
 import { FileSeatStorageBackend } from "../store/storage.ts";
 import { decodeStore } from "../store/storage.ts";
 import { resolvePins } from "../store/selector.ts";
+import { envAgyRunner } from "../usage/agy.ts";
 import { envUsageFetchOptions } from "../usage/fetch.ts";
 import { createSeatProviderAdapters } from "./oauth.ts";
 import { pinBadge, type BadgeProblem } from "./pin-status.ts";
@@ -45,6 +46,8 @@ export default function seatExtension(pi: ExtensionAPI): void {
 	const authPath = join(base, "auth.json");
 	const adapters = createSeatProviderAdapters();
 	const fetchOptions = envUsageFetchOptions(process.env);
+	// REQ-016: located once; no agy on this machine means no Antigravity section.
+	const agy = envAgyRunner(process.env);
 	// One schedule for every store access in this process (DEC-011, DEC-013).
 	const schedule = createStoreSchedule();
 
@@ -78,7 +81,7 @@ export default function seatExtension(pi: ExtensionAPI): void {
 
 	pi.registerCommand("seat", {
 		description: SEAT_COMMAND_DESCRIPTION,
-		handler: async (args, ctx) => runSeatCommand(args, ctx, { backend, schedule, adapters, pins, authPath, fetchOptions }),
+		handler: async (args, ctx) => runSeatCommand(args, ctx, { backend, schedule, adapters, pins, authPath, fetchOptions, ...(agy !== undefined ? { agy } : {}) }),
 	});
 
 	// AC-026: computed once — pins and the startup problem are immutable.

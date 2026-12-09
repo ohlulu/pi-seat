@@ -208,9 +208,19 @@ Ownership fencing——lock compromised 後禁止 commit，失鎖狀態下寫入
 - Limits: 只在 seat 的 provider 有裝上時生效。缺少 `ProviderHost` slice，或另一個 extension 對 `anthropic` 註冊了 `ProviderConfig` 時（DEC-013 Limits），request 帶的是 Pi 自己的版本。
 - Satisfies: REQ-015, REQ-012。
 
+### DEC-018: Antigravity 只透過官方 agy CLI 讀取
+
+- Choice: [REQ-016](./specs/behavior.md#req-016-antigravity-quota-through-the-agy-cli) 的資料來源只有 `agy usage --json`，以使用者自己的環境執行。實作在 `src/usage/agy.ts`：parse、定位、spawn、render 放在一起，比照 `spend.ts` 把一個資料來源的 I/O 與格式化收在同一個模組。Antigravity 是 usage 層的第三個 section，不是 store provider：`UsageSection` 與 `UsageAccount` 改成以 `provider` 區分的 union，`PROVIDER_IDS` 與 store schema 不動。Runner 是 `UsageCollectDeps.agy`，由 CLI 的 `defaultDeps()` 與 extension 入口以 `envAgyRunner(process.env)` 建立，其他呼叫端（含既有測試）不帶就沒有這個 section。
+- Alternatives: (a) 讀 agy 的 OAuth token，直接打 `cloudcode-pa.googleapis.com/v1internal:*`；(b) 成為完整 provider，每個具名 Google 帳號一個私有 agy HOME（OpenUsage #1767 的做法：`HOME=<dir>`、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`、登入走 `agy acp --login`）；(c) cache 結果、只在明確要求時重拿；(d) 解析 `response` 的 tab 分隔文字表格。
+- Rationale: (a) 把 agy 的 credential 拿到別的工具用違反 Antigravity ToS §6，OpenUsage 在 v0.8.1 就是為此拿掉這條路（PR #1751）。(b) 使用者選擇唯讀：多帳號要新的 login 流程與 schema 變更，工作量約三倍；另有一則未親自驗證的 Google 論壇回覆說包裝 agy 給第三方 app 在 consumer plan 上「not supported」，替多個帳號代管 agy 登入比在本機讀使用者自己的登入更接近那個情境。(c) pi-seat 本來就沒有背景 polling，每次執行都是使用者主動查看，已符合 Google 的 polling 指引（antigravity-cli#2053）；cache 的反對理由同 DEC-011 (d)。(d) 表格是給人看的百分比字串，`command.data` 有 bucket id、`window` 與精確的 `remaining_fraction`。
+- Bucket 表、最低版本 1.5.22、兩個 stderr 訊號（`Please sign in to view account usage`、`unexpected argument "usage"`）與 30s timeout 沿用 OpenUsage 的 `AntigravityCLI` / `AntigravityUsageMapper`（MIT，attribution 見 NOTICE）。一處不同：OpenUsage 只在登入時檢查版本，seat 沒有登入流程，所以太舊的 agy 由 `usage` 子指令本身的錯誤訊息辨識。
+- 實測（2026-12-09，agy 1.5.25）：已登入時 exit 0、wall time 2.25s、`num_turns: 0`；空的臨時 HOME（`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`）模擬未登入時 exit 1、stdout 空、stderr `Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.`；錯誤 flag 時 exit 2。未使用的 bucket 回報 `remaining_fraction: 1` 與 epoch reset。輸出沒有 email 或方案名稱。
+- Process：spawn 時 stdin 是 `ignore`，等待輸入的 agy 因此不會卡住 view；帶 `AGY_CLI_DISABLE_AUTO_UPDATE=true`；timeout 或輸出超過 4 MB 時 SIGKILL；runner 永不 reject，所以 DEC-011 的收割順序不受影響。定位是幾個 `stat`，不影響 NFR-001 的冷啟預算。`SEAT_AGY=<path>` 讓 smoke 用一個重播 fixture 的假 agy，不碰真機的 Google 帳號。和端點 override 不同，這個變數不需要 loopback 限制：能設環境變數的人本來就能執行任意程式，且這個路徑不帶任何 seat 的 credential。
+- Satisfies: REQ-016, REQ-006, REQ-010。
+
 ## Related
 
 - [specs/behavior.md §Store](./specs/behavior.md#store) ← store、refresh、login 的行為契約（DEC-001/003/005 的 Satisfies 對象）
 - [specs/behavior.md §Selection & runtime](./specs/behavior.md#selection--runtime) ← pin、default、fail-closed overlay、Codex invalidation 的行為契約（DEC-002 與 per-turn lifecycle）
-- [specs/behavior.md §Usage](./specs/behavior.md#usage) ← usage CLI 與 in-session view 的行為契約（DEC-004/007/008/009/010/011/012/014）
+- [specs/behavior.md §Usage](./specs/behavior.md#usage) ← usage CLI 與 in-session view 的行為契約（DEC-004/007/008/009/010/011/012/014/018）
 - [RELEASING.md §Facts](./RELEASING.md#facts) ← DEC-006 部署形態對應的發佈 facts 與程序

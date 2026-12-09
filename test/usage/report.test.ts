@@ -14,14 +14,15 @@
  * other collectUsage test uses — cannot observe it.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyStore, type SeatOAuthCredential } from "../../src/store/schema.ts";
 import { FileSeatStorageBackend, decodeStore, encodeStore } from "../../src/store/storage.ts";
 import type { RefreshCallback } from "../../src/store/refresh.ts";
 import { createStoreSchedule } from "../../src/store/scheduler.ts";
-import { API_KEY_BALANCE_LINK, API_KEY_USAGE_HINT, CONSOLE_BILLING_URL, collectUsage, isLive, renderAccountBlock, usageSections } from "../../src/usage/report.ts";
+import { API_KEY_BALANCE_LINK, API_KEY_USAGE_HINT, CONSOLE_BILLING_URL, UsageReportRows, collectUsage, isLive, renderAccountBlock, usageSections } from "../../src/usage/report.ts";
+import { parseAgyUsage, type AgyRunner } from "../../src/usage/agy.ts";
 import { planLayout } from "../../src/usage/layout.ts";
 import { visibleCellWidth } from "../../src/usage/cells.ts";
 import { asOAuth } from "../helpers/credentials.ts";
@@ -247,3 +248,58 @@ describe("AC-044: an API-key profile in the walk (REQ-013)", () => {
 	});
 });
 
+
+describe("AC-051/052: the Antigravity section (REQ-016)", () => {
+	const AGY_FIXTURE = readFileSync(join(import.meta.dir, "../fixtures/agy-usage.json"), "utf8");
+
+	async function walk(agy: AgyRunner | undefined) {
+		const { backend, authPath } = seed({ work: fresh("work") }, "work");
+		const store = backend.read((current) => decodeStore(current));
+		const accounts = await collectUsage({
+			backend,
+			store,
+			authPath,
+			pins: {},
+			refreshFor: () => async (c) => c,
+			fetchOptions: { fetchImpl: (async () => Response.json(CLAUDE_PAYLOAD)) as unknown as typeof fetch },
+			...(agy !== undefined ? { agy } : {}),
+		});
+		return { store, accounts };
+	}
+
+	test("comes last, one live account, with its own header and agy's meters", async () => {
+		const runs: number[] = [];
+		const { store, accounts } = await walk(async () => {
+			runs.push(1);
+			return parseAgyUsage(AGY_FIXTURE);
+		});
+		expect(runs).toHaveLength(1);
+		expect(accounts.map((a) => `${a.provider}:${a.name}`)).toEqual(["anthropic:work", "antigravity:agy"]);
+
+		const sections = usageSections(store, {}, { antigravity: true });
+		expect(sections.map((s) => s.provider)).toEqual(["anthropic", "openai-codex", "antigravity"]);
+		const options = { color: false, now: () => new Date("2026-12-09T15:00:00Z"), timeZone: "UTC" };
+		const rows = new UsageReportRows(sections, 80, options);
+		const lines = accounts.flatMap((a) => rows.account(a));
+		expect(lines).toContain("ANTIGRAVITY · agy CLI login");
+		expect(lines).toContain("● agy");
+		expect(lines).toContain("  Gemini weekly  ███████░░░░░░░░░░░░░   34%  in 5d18h · Tue 09:30");
+	});
+
+	test("without agy there is no section and nothing is run", async () => {
+		const { store, accounts } = await walk(undefined);
+		expect(accounts.map((a) => a.provider)).toEqual(["anthropic"]);
+		expect(usageSections(store, {}).map((s) => s.provider)).toEqual(["anthropic", "openai-codex"]);
+	});
+
+	test("signed out is not a failure; any other agy error is", async () => {
+		const signedOut = (await walk(async () => ({ ok: false, signedOut: true, error: "run agy to sign in" }))).accounts.at(-1)!;
+		expect(signedOut).toMatchObject({ provider: "antigravity", note: "signed out", result: { ok: false, hint: "run agy to sign in", failed: false } });
+
+		const broken = (await walk(async () => ({ ok: false, signedOut: false, error: "agy usage timed out after 30s" }))).accounts.at(-1)!;
+		expect(broken).toMatchObject({ note: "unavailable", result: { ok: false, failed: true } });
+		// The dot claims a working source; a failed agy row stays dark.
+		const block = renderAccountBlock(planLayout(80), broken, { color: false, now: () => new Date() }, true);
+		expect(block).toEqual(["○ agy · unavailable", "  agy usage timed out after 30s"]);
+	});
+});

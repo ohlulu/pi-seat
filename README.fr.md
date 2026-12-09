@@ -6,13 +6,14 @@ Gestionnaire multi-comptes pour [Pi](https://github.com/badlogic/pi-mono) : basc
 
 - **Profils nommés** — `work`, `personal`, `team`… chacun détient son propre grant OAuth dans un store exclusif. Le `auth.json` de Pi n'est jamais modifié. Un profil Anthropic peut contenir à la place une clé API de la Console : passer de l'usage du forfait à la facturation API tient en une commande.
 - **Épinglage par session** — lancez deux sessions Pi sur deux comptes différents en même temps via la variable d'environnement `PI_SEAT`.
-- **Jauges d'utilisation** — barres d'utilisation sur 5 heures et hebdomadaires pour chaque profil, directement dans la CLI. La couleur traduit le rythme de consommation, pas le niveau : rouge lorsque le rythme actuel dépasse la limite avant la réinitialisation, jaune quand c'est juste, vert quand il reste de la marge.
+- **Jauges d'utilisation** — barres d'utilisation sur 5 heures et hebdomadaires pour chaque profil, directement dans la CLI. La couleur traduit le rythme de consommation, pas le niveau : rouge lorsque le rythme actuel dépasse la limite avant la réinitialisation, jaune quand c'est juste, vert quand il reste de la marge. Si la CLI officielle d'Antigravity est installée, son quota Gemini s'affiche aussi.
 - **Fail-closed** — si une credential ne peut pas être rafraîchie et vérifiée, les tours de ce provider sont interrompus. Aucune requête ne part avec un compte périmé ou erroné, et un profil mort ne bloque jamais un tour qui tourne sur un autre provider.
 
 ## Prérequis
 
 - [bun](https://bun.sh)
 - [Pi](https://github.com/badlogic/pi-mono) avec une connexion OAuth Anthropic ou OpenAI Codex
+- Optionnel : la [CLI Antigravity](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 ou plus récent), pour la section de quota Antigravity
 
 ## Installation
 
@@ -122,6 +123,12 @@ seat admin-key console                # Admin key lue sur stdin sans écho, vér
 La date indique seulement le jour de réinitialisation, passée ou future : le 9 novembre, `11/27/2026` compte du 27 octobre au 27 novembre. Chaque cycle commence à 00:00 dans le fuseau horaire de la machine qui a lancé `since`, et un mois sans ce jour se réinitialise à son dernier jour. Une Admin key appartient à une seule organisation Console, donc chaque profil à clé API porte la sienne : deux clés API dans deux organisations demandent deux Admin keys. Créez-la dans la Console, sous Settings → Admin keys ; l'Admin API n'est disponible que pour les comptes d'organisation, pas pour les comptes individuels. Elle est enregistrée dans `seat.json` avec les autres identifiants, jamais affichée, utilisée seulement pour lister les clés de l'organisation et lire les dépenses, et se supprime avec `seat admin-key console --rm`. Les données de coût d'Anthropic ont jusqu'à 24 heures de retard (en général moins de 4), d'où l'heure des données affichée. Dans Pi, `/seat since` et `/seat admin-key` font la même chose.
 
 pi-seat 0.6.0 ou antérieur ne peut pas lire un store contenant un cycle ou une Admin key : avant de rétrograder, lancez `seat since <label> --clear` et `seat admin-key <label> --rm` pour chaque profil.
+
+### Quota Antigravity
+
+Si la [CLI officielle d'Antigravity](https://github.com/google-antigravity/antigravity-cli) (`agy` 1.5.22 ou plus récent) est installée, la vue d'utilisation et `seat` se terminent par une section `ANTIGRAVITY` pour le compte Google sur lequel `agy` est connecté : Gemini sur 5 heures et hebdomadaire, Argon hebdomadaire quand votre forfait le signale, et le quota Claude/GPT dans Antigravity. Une fenêtre jamais utilisée affiche 0 % sans heure de réinitialisation.
+
+Seat la lit uniquement en exécutant `agy usage --json`, qui ne consomme aucun tour de modèle, chaque fois que vous ouvrez la vue, appuyez sur `r` ou lancez `seat`. Il ne lit jamais les tokens d'agy et n'appelle jamais lui-même les endpoints de Google. La section est en lecture seule : changez de compte Google dans agy, pas avec `/seat use`. Un agy déconnecté affiche `run agy to sign in` et laisse le code de sortie à 0 ; un agy trop ancien, qui ne répond pas en 30 secondes ou dont la sortie est illisible fait sortir `seat` avec le code 1. `seat usage --json` ajoute le `command.data` d'agy sous `antigravity`. `SEAT_AGY=off` masque la section, et `SEAT_AGY=/chemin/vers/agy` désigne un binaire précis.
 
 ## Conception de sécurité
 

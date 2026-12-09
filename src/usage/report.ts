@@ -21,6 +21,7 @@ import {
 	type ProfileUsageResult,
 	type UsageFetchOptions,
 } from "./fetch.ts";
+import { ANTIGRAVITY, renderAgyUsage, type AgyResult, type AgyRunner, type AgyUsage } from "./agy.ts";
 import { currentCycle, formatWallClock } from "./cycle.ts";
 import { planLayout, type Layout } from "./layout.ts";
 import { fetchKeySpend, formatDollars } from "./spend.ts";
@@ -42,8 +43,14 @@ export function builtinName(provider: ProviderId): string {
 	return provider === "anthropic" ? "Claude" : "Codex";
 }
 
+/** Seat's store providers, plus the Antigravity section (REQ-016), which holds no credential. */
+export type UsageProvider = ProviderId | typeof ANTIGRAVITY;
+
+/** The Antigravity account row: whichever account agy itself is signed into. */
+export const AGY_ACCOUNT_NAME = "agy";
+
 export type UsageAccountResult =
-	| { ok: true; usage: ClaudeUsage | CodexUsage }
+	| { ok: true; usage: ClaudeUsage | CodexUsage | AgyUsage }
 	/** `failed` distinguishes "we could not read it" (CLI exit 1) from an
 	 * expected state like Pi's own token having expired. `unmetered` marks a
 	 * working credential that simply has no plan meters: an API key (REQ-013).
@@ -59,8 +66,8 @@ export const API_KEY_USAGE_HINT = "API key — no plan meters";
 /** Its own row, so the plain URL survives a narrow terminal. */
 export const API_KEY_BALANCE_LINK = { text: "balance: platform.claude.com/settings/billing", href: CONSOLE_BILLING_URL } as const;
 
-export interface UsageAccount {
-	provider: ProviderId;
+interface UsageAccountFields {
+	/** `builtin` for a credential seat does not own: Pi's auth.json login, or agy's own. */
 	kind: "profile" | "builtin";
 	/** Profile label, or the built-in display name. */
 	name: string;
@@ -71,6 +78,11 @@ export interface UsageAccount {
 	note: string;
 	result: UsageAccountResult;
 }
+
+/** Discriminated on `provider`, so code that needs a store provider must rule Antigravity out first. */
+export type UsageAccount =
+	| (UsageAccountFields & { provider: ProviderId })
+	| (UsageAccountFields & { provider: typeof ANTIGRAVITY });
 
 export interface UsageCollectDeps {
 	backend: SeatStorageBackend;
@@ -94,6 +106,8 @@ export interface UsageCollectDeps {
 	schedule?: StoreSchedule;
 	/** Clock for API-key billing cycles (REQ-014). */
 	now?: () => Date;
+	/** `agy usage` (REQ-016); absent when agy is not installed or is turned off. */
+	agy?: AgyRunner;
 }
 
 /** Codex carries its plan on the header row; Claude has nothing to add. */
@@ -103,19 +117,40 @@ function planNote(provider: ProviderId, usage: ClaudeUsage | CodexUsage): string
 
 // --- sections ---------------------------------------------------------------
 
-export interface UsageSection {
-	provider: ProviderId;
-	/** This process's effective selection for the provider (pin > default > built-in). */
-	selection: Selection;
-}
+export type UsageSection =
+	| {
+			provider: ProviderId;
+			/** This process's effective selection for the provider (pin > default > built-in). */
+			selection: Selection;
+	  }
+	/** Antigravity has no selection: it is whatever agy is signed into. */
+	| { provider: typeof ANTIGRAVITY };
 
 /**
  * The provider sections, in walk order. Pure over the store snapshot, so a
  * view can paint its headers before a single usage request has landed — and so
- * a provider with no accounts at all still says what it is using.
+ * a provider with no accounts at all still says what it is using. Antigravity
+ * comes last, and only when the caller has an agy to run.
  */
-export function usageSections(store: SeatStore, pins: Partial<Record<ProviderId, string>>): UsageSection[] {
-	return PROVIDER_IDS.map((provider) => ({ provider, selection: resolveSelection(store, provider, pins[provider]) }));
+export function usageSections(
+	store: SeatStore,
+	pins: Partial<Record<ProviderId, string>>,
+	options: { antigravity?: boolean } = {},
+): UsageSection[] {
+	const sections: UsageSection[] = PROVIDER_IDS.map((provider) => ({
+		provider,
+		selection: resolveSelection(store, provider, pins[provider]),
+	}));
+	if (options.antigravity === true) sections.push({ provider: ANTIGRAVITY });
+	return sections;
+}
+
+/** A store provider's effective selection under `sections`. */
+export function sectionSelection(sections: readonly UsageSection[], provider: ProviderId): Selection | undefined {
+	for (const section of sections) {
+		if (section.provider === provider && "selection" in section) return section.selection;
+	}
+	return undefined;
 }
 
 /** One wording for an effective selection, shared by `seat status`, the section
@@ -125,7 +160,8 @@ export function selectionSummary(selection: Selection): string {
 }
 
 export function renderSectionHeader(layout: Layout, section: UsageSection, options: RenderOptions): string[] {
-	return sectionLines(layout, `${section.provider.toUpperCase()} · ${selectionSummary(section.selection)}`, options);
+	const summary = "selection" in section ? selectionSummary(section.selection) : "agy CLI login";
+	return sectionLines(layout, `${section.provider.toUpperCase()} · ${summary}`, options);
 }
 
 /**
@@ -137,7 +173,9 @@ export function renderSectionHeader(layout: Layout, section: UsageSection, optio
  * until the whole report was fetched again.
  */
 export function isLive(sections: readonly UsageSection[], account: UsageAccount): boolean {
-	const selection = sections.find((s) => s.provider === account.provider)?.selection;
+	// The one agy account is by definition the one agy uses.
+	if (account.provider === ANTIGRAVITY) return true;
+	const selection = sectionSelection(sections, account.provider);
 	if (selection === undefined) return false;
 	if (account.kind === "builtin") return selection.source === "builtin";
 	return selection.source !== "builtin" && selection.label === account.label;
@@ -163,7 +201,8 @@ function settleAccount(promise: Promise<UsageAccount | undefined>): Promise<Sett
 /** One account in walk order, before anything has been fetched for it. */
 type Slot =
 	| { kind: "profile"; provider: ProviderId; label: string; aliases: string[]; credential: SeatCredentialType }
-	| { kind: "builtin"; provider: ProviderId };
+	| { kind: "builtin"; provider: ProviderId }
+	| { kind: "agy" };
 
 /** Walk order, derived from the store snapshot alone — no I/O, no lock. */
 function planSlots(deps: UsageCollectDeps): Slot[] {
@@ -195,7 +234,23 @@ function planSlots(deps: UsageCollectDeps): Slot[] {
 		if (selection.source === "builtin") slots.push(builtin, ...profiles);
 		else slots.push(...profiles, builtin);
 	}
+	if (deps.agy !== undefined) slots.push({ kind: "agy" });
 	return slots;
+}
+
+/**
+ * The agy account. Signed out is the user's to fix in agy, like Pi's own
+ * expired token, so it is not a failed read.
+ */
+function agyAccount(result: AgyResult): UsageAccount {
+	const common = { provider: ANTIGRAVITY, kind: "builtin", name: AGY_ACCOUNT_NAME } as const;
+	if (result.ok) return { ...common, aliases: [], note: "", result: { ok: true, usage: result.usage } };
+	return {
+		...common,
+		aliases: [],
+		note: result.signedOut ? "signed out" : "unavailable",
+		result: { ok: false, hint: result.error, failed: !result.signedOut },
+	};
 }
 
 /**
@@ -307,6 +362,7 @@ export async function collectUsage(
 
 	// Phase 2, all at once.
 	const pending = slots.map((slot, index): Promise<SettledAccount> => {
+		if (slot.kind === "agy") return settleAccount(deps.agy!().then(agyAccount));
 		if (slot.kind === "builtin") {
 			return settleAccount(builtinUsage(deps.authPath, slot.provider, fetchOptions).then((b) => builtinAccount(slot.provider, b)));
 		}
@@ -344,10 +400,13 @@ export function renderAccountBlock(layout: Layout, account: UsageAccount, option
 	const dot = live && (account.result.ok || account.result.unmetered === true);
 	const lines = [accountLine(layout, account.name, account.aliases, dot, account.note, options)];
 	if (account.result.ok) {
+		const usage = account.result.usage;
 		lines.push(
-			...(account.provider === "anthropic"
-				? renderClaudeUsage(layout, account.result.usage as ClaudeUsage, options)
-				: renderCodexUsage(layout, account.result.usage as CodexUsage, options)),
+			...(account.provider === ANTIGRAVITY
+				? renderAgyUsage(layout, usage as AgyUsage, options)
+				: account.provider === "anthropic"
+					? renderClaudeUsage(layout, usage as ClaudeUsage, options)
+					: renderCodexUsage(layout, usage as CodexUsage, options)),
 		);
 	} else {
 		lines.push(hintLine(layout, account.result.hint, options));
