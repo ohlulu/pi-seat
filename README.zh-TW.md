@@ -66,7 +66,7 @@ chmod +x /usr/local/bin/seat
 /seat status            # 用量、預設與 pin — ↑↓ 選取、enter 切換、x 用 reset、esc/q 關閉
 ```
 
-`/seat` 與 `/seat status` 在 TUI session 會開互動式用量畫面；非 TUI（RPC、`pi -p`）則退回純文字輸出。畫面中用 `↑↓`/`jk` 在帳號間移動，`enter` 把游標所在的帳號設為該 provider 的 default；選到 built-in 那列則是把該 provider 交還給 Pi 內建登入。`x` 會對游標所在的帳號使用一張 reset 券（Codex 的 reset credit 或 Claude 的 limit reset），先跳出 `y`/`n` 確認，列出是哪一張、期限，以及 server 可能拒絕的原因；用量條下方的 `credits` 那列顯示還剩幾張。
+`/seat` 與 `/seat status` 在 TUI session 會開互動式用量畫面；非 TUI（RPC、`pi -p`）則退回純文字輸出。畫面中用 `↑↓`/`jk` 在帳號間移動，`enter` 把游標所在的帳號設為該 provider 的 default；選到 built-in 那列則是把該 provider 交還給 Pi 內建登入。`x` 會對游標所在的帳號使用一張 reset 券（Codex 的 reset credit 或 Claude 的 limit reset），先跳出 `y`/`n` 確認，列出是哪一張、期限，以及 server 可能拒絕的原因；用量條下方的 `credits` 那列顯示還剩幾張。畫面以有框的浮動視窗蓋在對話上方；比終端機高時，方向鍵也會捲動內容（PgUp/PgDn 與滑鼠滾輪也可以），按鍵說明固定在底部。
 
 把某個 session 固定在特定帳號（優先於預設，只影響該 session）：
 

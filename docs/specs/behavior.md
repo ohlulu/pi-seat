@@ -199,6 +199,8 @@ The view SHALL let the user move a selection between accounts with `↑`/`↓` (
 
 Switching from the view SHALL NOT refetch usage——liveness 是 store 的事實，不是計量結果的事實；重讀 store 就足以讓點移位。Walk order SHALL NOT be re-sorted in place（重排會把區塊從游標底下抽走），下一次 refresh 或重開才收斂。WHERE the target provider has an env pin, the view SHALL show [AC-016](#req-003-global-default-selection) 的 pin notice inline——pin 不可變，點不會動，那列文字是使用者唯一的回饋。
 
+The view SHALL float over the transcript as a framed overlay no taller than the terminal（上下各留一列），標題在上框線。帳號與 section 超出可用高度時捲動；狀態列、按鍵說明與 reset 確認固定在框內底部，任何捲動位置都看得到。`↑`/`↓` 先把選取帳號被切掉的部分捲出來再移動游標；游標在第一個或最後一個帳號時，則捲出其上方或下方剩下的列，所以只用方向鍵就看得到全部。`PgUp`/`PgDn` 與 fullscreen 模式的滑鼠滾輪也能捲動，但不移動游標：Mac 筆電鍵盤沒有 PgUp/PgDn，滾輪也只有 fullscreen 模式會送來。被切掉的列以 `▲ N more · ↑`、`▼ N more · ↓` 標示。
+
 Key recognition SHALL go through pi-tui's `matchesKey`, never through literal escape-sequence comparison：Pi 協商 Kitty keyboard protocol（見 [architecture.md §DEC-010](../architecture.md#dec-010-key-辨識一律走-pi-tui-的-matcheskey)），協商成功的終端上 esc 與 enter 以 CSI-u 抵達。游標 SHALL always point at an existing account，包含 walk 中途抛錯、帳號清單變短的情況。
 
 Destructive operations (`rm`, `login`) SHALL NOT be reachable from the view：它們需要巢狀對話框，而巢狀 `ctx.ui.custom()` 漏帶 `{ overlay: true }` 會讓 base component 的 promise 永不 resolve（見 `pi.md` extension gotchas）。`use` 非破壞性且可逆，不需確認。唯一的例外是 [REQ-012](#req-012-banked-reset-from-the-usage-view) 的 reset：它的確認是 view component 自己的一個 state，畫在自己的 rows 裡，不開任何 nested UI，所以那個 gotcha 碰不到它。
@@ -210,6 +212,7 @@ Destructive operations (`rm`, `login`) SHALL NOT be reachable from the view：�
 | AC-023 | view 已載入，provider 有多個帳號 | `↓` 移到另一個帳號後按 `enter` | store default 更新為該帳號；section header 與 live dot 隨之更新；**零新增 usage 請求**；區塊不改排序。Pinned session：default 寫入但點不動，並顯示 pin notice |
 | AC-024 | 終端已協商 Kitty keyboard protocol（esc = `esc [ 27 u`、enter = `esc [ 13 u`） | 按下 esc / enter / ↑ / ↓ | 與 legacy encoding 行為完全相同。方向鍵不得被讀成 close |
 | AC-025 | reload 已串流出部分帳號後抛錯（例：auth.json 不是 regular file） | view 重畫 | 游標仍指向存活的帳號（同一帳號優先，否則 clamp）；marker 不得消失，`enter` 不得静默無效 |
+| AC-055 | 終端機比 view 矮（例：100×18） | 開 `/seat`，按 `↓` 到底，再按 `↑` 回頂端；或用滾輪、`PgDn` 捲動 | view 是置中、有框的 overlay，總高不超過終端機高度 − 2；按鍵說明一直在框內底部；`↓` 捲得到最後一個 meter，`↑` 回得到第一個 section header，游標所在帳號一直在可視範圍內；滾輪與 `PgDn` 不移動游標，下一次方向鍵把游標帶回畫面；寬度 2–120 都沒有列溢出 |
 
 ### REQ-011: Pace-coloured meters
 

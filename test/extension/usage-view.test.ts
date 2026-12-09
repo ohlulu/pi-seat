@@ -39,6 +39,7 @@ import {
 } from "../../src/extension/usage-view.ts";
 import { CODEX_RESET_CONSUME_URL, CODEX_RESET_CREDITS_URL } from "../../src/usage/resets.ts";
 import { parseAgyUsage, type AgyRunner } from "../../src/usage/agy.ts";
+import { MORE_ABOVE, MORE_BELOW, UsageOverlay } from "../../src/extension/usage-overlay.ts";
 import { readFileSync } from "node:fs";
 
 const FRESH = Date.UTC(2026, 0, 15, 12, 0, 0) + 3_600_000;
@@ -900,5 +901,99 @@ describe("REQ-016: the agy row in the view", () => {
 		await h.settle();
 		expect(h.view.render(100).join("\n")).toContain("seat: ");
 		expect(signal?.aborted).toBe(true);
+	});
+});
+
+describe("AC-055: the usage view floats in a frame that scrolls (DEC-007)", () => {
+	const AGY_FIXTURE = readFileSync(join(import.meta.dir, "../fixtures/agy-usage.json"), "utf8");
+	const DOWN = "\x1b[B";
+	const UP = "\x1b[A";
+	const text = (lines: readonly string[]) => lines.join("\n");
+	const cursorShown = (lines: readonly string[]) => lines.some((l) => l.startsWith(`│ ${MARK_SELECTED}`));
+
+	async function opened(rows: number) {
+		const h = makeView({ auth: authPath, agy: async () => parseAgyUsage(AGY_FIXTURE) });
+		h.view.start();
+		await h.settle();
+		return { h, overlay: new UsageOverlay(h.view, () => rows) };
+	}
+
+	test("a short terminal gets a framed window with the legend pinned and the rest one arrow away", async () => {
+		const { overlay } = await opened(16);
+		const first = overlay.render(76);
+		expect(first.length).toBeLessThanOrEqual(14);
+		for (const line of first) expect(visibleWidth(line)).toBe(76);
+		expect(first[0]!.startsWith("┌─ seat usage ")).toBe(true);
+		expect(first.at(-1)!.startsWith("└")).toBe(true);
+		expect(first.at(-2)).toContain(VIEW_LEGEND);
+		expect(text(first)).toContain("▼ ");
+		expect(text(first)).not.toContain("Claude weekly");
+
+		// ↓ walks the cursor down, the window following it, then reveals the tail.
+		let frame = first;
+		for (let i = 0; i < 60 && text(frame).includes("▼ "); i += 1) {
+			overlay.handleInput(DOWN);
+			frame = overlay.render(76);
+			expect(cursorShown(frame)).toBe(true);
+			expect(frame.at(-2)).toContain(VIEW_LEGEND);
+		}
+		expect(text(frame)).toContain("Claude weekly");
+		expect(text(frame)).not.toContain("▼ ");
+
+		// And ↑ all the way back reveals the first header again.
+		for (let i = 0; i < 60 && text(frame).includes("▲ "); i += 1) {
+			overlay.handleInput(UP);
+			frame = overlay.render(76);
+			expect(cursorShown(frame)).toBe(true);
+		}
+		expect(text(frame)).toContain("ANTHROPIC · work (default)");
+	});
+
+	test("the wheel and PgDn scroll without moving the cursor; the next arrow brings it back", async () => {
+		const { h, overlay } = await opened(16);
+		overlay.render(76);
+		expect(overlay.handleMouse({ type: "wheel", wheelDelta: 3 })).toEqual({ handled: true });
+		expect(text(overlay.render(76))).toContain(MORE_ABOVE(3));
+		overlay.handleInput("\x1b[6~");
+		const paged = overlay.render(76);
+		expect(h.view.selectedIndex).toBe(0);
+		expect(cursorShown(paged)).toBe(false);
+		expect(overlay.handleMouse({ type: "click" })).toBeUndefined();
+
+		overlay.handleInput(DOWN);
+		expect(h.view.selectedIndex).toBe(1);
+		expect(cursorShown(overlay.render(76))).toBe(true);
+	});
+
+	test("a status line stays pinned above the legend while the body scrolls", async () => {
+		const { overlay } = await opened(16);
+		for (let i = 0; i < 60; i += 1) overlay.handleInput(DOWN);
+		overlay.handleInput("\r"); // on the agy row: explains instead of switching
+		overlay.handleMouse({ type: "wheel", wheelDelta: -100 });
+		const frame = overlay.render(76);
+		expect(text(frame)).not.toContain("▲ ");
+		expect(frame.at(-3)).toContain(AGY_NO_SWITCH_TEXT.slice(0, 20));
+		expect(frame.at(-2)).toContain(VIEW_LEGEND);
+	});
+
+	test("everything fits without a scroll indicator on a tall terminal", async () => {
+		const { overlay } = await opened(80);
+		const frame = overlay.render(76);
+		expect(text(frame)).not.toMatch(/[▲▼] \d+ more/);
+		expect(text(frame)).toContain("Claude weekly");
+		expect(MORE_BELOW(2)).toBe("▼ 2 more · ↓");
+	});
+
+	test("no row overflows its width and the frame never outgrows the terminal, at any size", async () => {
+		const { overlay } = await opened(16);
+		// Every small height, where the footer and indicators compete for rows, then a few roomy ones.
+		for (const rows of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 24, 40]) {
+			const sized = new UsageOverlay((overlay as unknown as { view: UsageView }).view, () => rows);
+			for (let width = 2; width <= 120; width += 1) {
+				const frame = sized.render(width);
+				for (const line of frame) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				if (rows >= 8) expect(frame.length).toBeLessThanOrEqual(rows - 2);
+			}
+		}
 	});
 });

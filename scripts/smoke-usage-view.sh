@@ -122,6 +122,21 @@ STORED=$(bun -e "console.log(JSON.parse(require('fs').readFileSync('$SANDBOX/sea
 PANE=$(tmux capture-pane -p -t "$SESSION")
 grep -qi "exceeds terminal width" <<<"$PANE" && { echo "$PANE" >&2; fail "renderer overflowed after the switch"; }
 
+# DEC-007: on a terminal shorter than the view, the floating frame keeps its
+# legend and scrolls its body; the last meters are reachable with arrows alone.
+tmux resize-window -t "$SESSION" -x 100 -y 18
+wait_for "▼ " 5 || { tmux capture-pane -p -t "$SESSION" >&2; fail "a short pane shows no scroll indicator"; }
+PANE=$(tmux capture-pane -p -t "$SESSION")
+grep -qF "┌─ seat usage" <<<"$PANE" || { echo "$PANE" >&2; fail "the view is not framed"; }
+grep -qF "esc/q close" <<<"$PANE" || { echo "$PANE" >&2; fail "the legend scrolled out of a short pane"; }
+grep -qF "Claude weekly" <<<"$PANE" && { echo "$PANE" >&2; fail "a short pane should not fit the whole view"; }
+for _ in $(seq 1 12); do tmux send-keys -t "$SESSION" Down; done
+wait_for "Claude weekly" 5 || { tmux capture-pane -p -t "$SESSION" >&2; fail "arrows did not scroll to the last meters"; }
+PANE=$(tmux capture-pane -p -t "$SESSION")
+grep -qF "esc/q close" <<<"$PANE" || { echo "$PANE" >&2; fail "the legend scrolled away with the body"; }
+grep -qi "exceeds terminal width" <<<"$PANE" && { echo "$PANE" >&2; fail "renderer overflowed in a short pane"; }
+tmux resize-window -t "$SESSION" -x 100 -y 40
+
 tmux send-keys -t "$SESSION" "q"
 for _ in $(seq 1 50); do
 	tmux capture-pane -p -t "$SESSION" | grep -qF "esc/q close" || break

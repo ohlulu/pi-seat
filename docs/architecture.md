@@ -105,6 +105,8 @@ Ownership fencing——lock compromised 後禁止 commit，失鎖狀態下寫入
 ### DEC-007: In-session usage view 復用 usage 純模組
 
 - Choice: `/seat`（無參數）、`/seat status` 與 `/seat usage` 在 TUI 開 `ctx.ui.custom()` component（`src/extension/usage-view.ts`），直接吃 `src/usage` 的 cells/layout/render 輸出；`esc`/`q` 關閉。非 TUI（`ctx.mode !== "tui"`，不用 `hasUI`）退回文字。
+- 呈現：overlay（`{ overlay: true, overlayOptions: { anchor: "center", width: 76, margin: 1 } }`），由 `src/extension/usage-overlay.ts` 包住 view，負責框線與捲動。原本 view 取代 editor 的位置，比終端機高時底部直接被切掉：100×22 實測，最後兩條 meter 與按鍵說明都看不到，PgUp/PgDn 只捲對話紀錄。pi-tui 不會捲 overlay，`maxHeight` 只是從底部切掉多的列、連框線一起切（ask extension 實證），所以 overlay 依 `terminal.rows` 自己限制高度並捲動 body。View 以 `parts(width)` 交出 body、固定的 footer（狀態列、legend 或 reset flow）與選取帳號的列範圍；`buildRows` 由同一份 parts 組成，所以既有 render probe 與測試仍覆蓋全部內容。捲動判斷在每次 input 時都用上次的寬度重新量測，因為 Pi 在下一個 tick 才 render，按鍵可能比畫面快。滑鼠滾輪走 `handleMouse`；repo 編譯時用的 Pi 0.84 型別還沒有這個 API，所以 event 以結構型別宣告。
+- 呈現的 Alternatives：(a) 維持 inline，只補捲動：view 仍然佔掉 editor 的位置；(b) pi-tui 的 `ScrollView`：它的 viewport 高度來自 Pi 的 layout tree（`updateLayout`），而 footer 必須固定在框內、不跟著 body 捲。
 - 守則（來自 pi.md 實證 gotchas）：spinner 重繪必須回傳 `dispose`；view 開啟中不另開 nested UI；寬度安全走既有 `fit`/`cell_clip`，並以 render probe 掃 width 2–200 驗證無 row 溢出（含固定 chrome 字串）。
 - Alternatives: statusbar 常駐元件（資訊密度不夠，且佔永久螢幕空間）。
 - Satisfies: REQ-010。

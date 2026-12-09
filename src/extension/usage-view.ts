@@ -109,6 +109,15 @@ export interface UsageViewDeps extends Omit<UsageCollectDeps, "store" | "agy" | 
 	clearInterval?: (handle: unknown) => void;
 }
 
+export interface UsageViewParts {
+	title: string;
+	body: string[];
+	status?: string;
+	/** The legend, or the reset flow while it is open. */
+	tail: string[];
+	selected?: { start: number; end: number };
+}
+
 export interface UsageViewHooks {
 	/** Ask the host to re-render (tui.requestRender). */
 	onChange(): void;
@@ -441,16 +450,27 @@ export class UsageView {
 	 * to find.
 	 */
 	buildRows(width: number): string[] {
+		const { title, body, status, tail } = this.parts(width);
+		return [title, ...body, ...(status !== undefined ? ["", status] : []), "", ...tail];
+	}
+
+	/**
+	 * The rows split by role, for a host that scrolls `body` and pins the rest
+	 * (the overlay, usage-overlay.ts). `selected` is the half-open row range of
+	 * the highlighted account in `body`, its section header included, so a
+	 * scroll that reveals it also shows which provider it belongs to.
+	 */
+	parts(width: number): UsageViewParts {
 		const options = this.renderOptions();
 		const row = (segments: readonly Segment[]): string => emitLine(segments, Math.max(0, width - 1), options.color);
 
-		const lines: string[] = [row([[VIEW_TITLE, BOLD]])];
+		const body: string[] = [];
 		if (this.loading) {
 			const spinner = SPINNER_FRAMES[this.frame % SPINNER_FRAMES.length] ?? "";
-			lines.push("", row([[`${spinner} ${LOADING_TEXT}`, DIM]]));
+			body.push("", row([[`${spinner} ${LOADING_TEXT}`, DIM]]));
 		}
 		if (this.error !== undefined) {
-			lines.push("", row([[`seat: ${this.error}`, DIM]]));
+			body.push("", row([[`seat: ${this.error}`, DIM]]));
 		}
 		// REQ-010's default/pin state lives in each provider's section header now,
 		// directly above the accounts that selection governs.
@@ -458,25 +478,47 @@ export class UsageView {
 			cells: GUTTER_CELLS,
 			marker: (index) => (index === this.selected ? [MARK_SELECTED, CYAN] : [MARK_PLAIN, undefined]),
 		});
-		for (const account of this.accounts) lines.push(...rows.account(account));
-		lines.push(...rows.rest());
+		let selected: { start: number; end: number } | undefined;
+		for (const [index, account] of this.accounts.entries()) {
+			const start = body.length;
+			body.push(...rows.account(account));
+			if (index === this.selected) selected = { start, end: body.length };
+		}
+		body.push(...rows.rest());
 		// Only once the top spinner is gone; before that it already says "loading".
 		if (this.agyPending && !this.loading) {
 			const spinner = SPINNER_FRAMES[this.frame % SPINNER_FRAMES.length] ?? "";
-			lines.push(row([[`${" ".repeat(GUTTER_CELLS)}${spinner} ${AGY_LOADING_TEXT}`, DIM]]));
+			body.push(row([[`${" ".repeat(GUTTER_CELLS)}${spinner} ${AGY_LOADING_TEXT}`, DIM]]));
 		}
 
-		// Undimmed on purpose: in a pinned session this line is the only signal
-		// that Enter did anything, because the live dot cannot move.
-		if (this.status !== undefined) lines.push("", row([[this.status, undefined]]));
-		if (this.reset !== undefined) {
-			// Last, where the legend would be: the view can outgrow the screen, and
-			// the bottom rows are the ones that stay visible.
-			lines.push("", ...this.resetRows(this.reset, row, options));
-			return lines;
-		}
-		lines.push("", row([[VIEW_LEGEND, DIM]]));
-		return lines;
+		return {
+			title: row([[VIEW_TITLE, BOLD]]),
+			body,
+			// Undimmed on purpose: in a pinned session this line is the only signal
+			// that Enter did anything, because the live dot cannot move.
+			...(this.status !== undefined ? { status: row([[this.status, undefined]]) } : {}),
+			// The reset flow takes the legend's place: it owns the keyboard, so its
+			// keys are the ones to show, and they must never scroll out of sight.
+			tail: this.reset !== undefined ? this.resetRows(this.reset, row, options) : [row([[VIEW_LEGEND, DIM]])],
+			...(selected !== undefined ? { selected } : {}),
+		};
+	}
+
+	/** Arrows move the cursor (rather than doing nothing) only in this state. */
+	get navigable(): boolean {
+		return !this.loading && this.reset === undefined;
+	}
+
+	get selectedIndex(): number {
+		return this.selected;
+	}
+
+	get accountCount(): number {
+		return this.accounts.length;
+	}
+
+	get color(): boolean {
+		return this.deps.color ?? true;
 	}
 
 	private resetRows(flow: ResetFlow, row: (segments: readonly Segment[]) => string, options: RenderOptions): string[] {
@@ -553,6 +595,15 @@ export function isUpKey(data: string): boolean {
 
 export function isDownKey(data: string): boolean {
 	return matchesKey(data, Key.down) || matchesKey(data, "j");
+}
+
+/** Aliases only: a Mac laptop keyboard has no PgUp/PgDn (usage-overlay.ts). */
+export function isPageUpKey(data: string): boolean {
+	return matchesKey(data, Key.pageUp);
+}
+
+export function isPageDownKey(data: string): boolean {
+	return matchesKey(data, Key.pageDown);
 }
 
 export function isEnterKey(data: string): boolean {
