@@ -6,7 +6,7 @@
  * installed or signed in.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -156,6 +156,12 @@ describe("classifyAgyRun", () => {
 		expect(classifyAgyRun({ code: 2, stdout: "", stderr })).toMatchObject({ ok: false, signedOut: false });
 	});
 
+	test("agy's stderr cannot carry terminal control sequences into seat's rows", () => {
+		const stderr = "\x1b[2J\x1b]8;;https://evil\x07Error: \x1b[31mboom\x1b[0m\x07\r\b done\n";
+		const result = classifyAgyRun({ code: 3, stdout: "", stderr });
+		expect(result).toEqual({ ok: false, signedOut: false, error: "agy usage exited with code 3: boom done" });
+	});
+
 	test("an agy without the usage subcommand names the minimum version", () => {
 		const stderr = 'error: unexpected argument "usage" found\n';
 		expect(classifyAgyRun({ code: 2, stdout: "", stderr })).toEqual({
@@ -222,6 +228,24 @@ describe("runAgyUsage", () => {
 		const pid = Number(readFileSync(pidFile, "utf8"));
 		await new Promise((r) => setTimeout(r, 100));
 		expect(() => process.kill(pid, 0)).toThrow();
+	});
+
+	test("aborting kills a running agy at once; an aborted signal spawns nothing", async () => {
+		const dir = tempDir();
+		const marker = join(dir, "ran");
+		const agy = fakeAgy(`touch "${marker}"; exec sleep 30`, dir);
+		const abort = new AbortController();
+		const started = Date.now();
+		const run = runAgyUsage(agy, { signal: abort.signal });
+		for (let i = 0; i < 200 && !existsSync(marker); i += 1) await new Promise((r) => setTimeout(r, 10));
+		abort.abort();
+		expect(await run).toEqual({ ok: false, signedOut: false, error: "agy usage cancelled" });
+		expect(Date.now() - started).toBeLessThan(3_000);
+
+		rmSync(marker);
+		expect(await runAgyUsage(agy, { signal: abort.signal })).toEqual({ ok: false, signedOut: false, error: "agy usage cancelled" });
+		await new Promise((r) => setTimeout(r, 100));
+		expect(existsSync(marker)).toBe(false);
 	});
 
 	test("a missing executable resolves, never rejects", async () => {

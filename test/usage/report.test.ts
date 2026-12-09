@@ -21,7 +21,7 @@ import { emptyStore, type SeatOAuthCredential } from "../../src/store/schema.ts"
 import { FileSeatStorageBackend, decodeStore, encodeStore } from "../../src/store/storage.ts";
 import type { RefreshCallback } from "../../src/store/refresh.ts";
 import { createStoreSchedule } from "../../src/store/scheduler.ts";
-import { API_KEY_BALANCE_LINK, API_KEY_USAGE_HINT, CONSOLE_BILLING_URL, UsageReportRows, collectUsage, isLive, renderAccountBlock, usageSections } from "../../src/usage/report.ts";
+import { API_KEY_BALANCE_LINK, API_KEY_USAGE_HINT, CONSOLE_BILLING_URL, UsageReportRows, collectUsage, isLive, renderAccountBlock, usageSections, type UsageAccount } from "../../src/usage/report.ts";
 import { parseAgyUsage, type AgyRunner } from "../../src/usage/agy.ts";
 import { planLayout } from "../../src/usage/layout.ts";
 import { visibleCellWidth } from "../../src/usage/cells.ts";
@@ -252,20 +252,53 @@ describe("AC-044: an API-key profile in the walk (REQ-013)", () => {
 describe("AC-051/052: the Antigravity section (REQ-016)", () => {
 	const AGY_FIXTURE = readFileSync(join(import.meta.dir, "../fixtures/agy-usage.json"), "utf8");
 
-	async function walk(agy: AgyRunner | undefined) {
+	async function walk(agy: AgyRunner | undefined, extra: { signal?: AbortSignal; onStoreAccounts?: () => void; onAccount?: (a: UsageAccount) => void } = {}) {
 		const { backend, authPath } = seed({ work: fresh("work") }, "work");
 		const store = backend.read((current) => decodeStore(current));
-		const accounts = await collectUsage({
-			backend,
-			store,
-			authPath,
-			pins: {},
-			refreshFor: () => async (c) => c,
-			fetchOptions: { fetchImpl: (async () => Response.json(CLAUDE_PAYLOAD)) as unknown as typeof fetch },
-			...(agy !== undefined ? { agy } : {}),
-		});
+		const accounts = await collectUsage(
+			{
+				backend,
+				store,
+				authPath,
+				pins: {},
+				refreshFor: () => async (c) => c,
+				fetchOptions: { fetchImpl: (async () => Response.json(CLAUDE_PAYLOAD)) as unknown as typeof fetch },
+				...(agy !== undefined ? { agy } : {}),
+				...(extra.signal !== undefined ? { signal: extra.signal } : {}),
+			},
+			extra.onAccount,
+			extra.onStoreAccounts,
+		);
 		return { store, accounts };
 	}
+
+	test("the store accounts are announced before agy answers, and agy gets the walk's signal", async () => {
+		const events: string[] = [];
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const abort = new AbortController();
+		let seen: AbortSignal | undefined;
+		const walked = walk(
+			async (signal) => {
+				seen = signal;
+				await gate;
+				return parseAgyUsage(AGY_FIXTURE);
+			},
+			{ signal: abort.signal, onAccount: (a) => events.push(a.name), onStoreAccounts: () => events.push("store done") },
+		);
+		for (let i = 0; i < 20 && !events.includes("store done"); i += 1) await new Promise((r) => setTimeout(r, 1));
+		expect(events).toEqual(["work", "store done"]);
+		release();
+		await walked;
+		expect(events).toEqual(["work", "store done", "agy"]);
+		expect(seen).toBe(abort.signal);
+	});
+
+	test("without agy the store accounts are still announced, once", async () => {
+		let calls = 0;
+		await walk(undefined, { onStoreAccounts: () => (calls += 1) });
+		expect(calls).toBe(1);
+	});
 
 	test("comes last, one live account, with its own header and agy's meters", async () => {
 		const runs: number[] = [];

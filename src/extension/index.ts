@@ -46,8 +46,8 @@ export default function seatExtension(pi: ExtensionAPI): void {
 	const authPath = join(base, "auth.json");
 	const adapters = createSeatProviderAdapters();
 	const fetchOptions = envUsageFetchOptions(process.env);
-	// REQ-016: located once; no agy on this machine means no Antigravity section.
-	const agy = envAgyRunner(process.env);
+	// REQ-016: located on each view load, so an agy installed mid-session shows up.
+	const agy = () => envAgyRunner(process.env);
 	// One schedule for every store access in this process (DEC-011, DEC-013).
 	const schedule = createStoreSchedule();
 
@@ -81,7 +81,7 @@ export default function seatExtension(pi: ExtensionAPI): void {
 
 	pi.registerCommand("seat", {
 		description: SEAT_COMMAND_DESCRIPTION,
-		handler: async (args, ctx) => runSeatCommand(args, ctx, { backend, schedule, adapters, pins, authPath, fetchOptions, ...(agy !== undefined ? { agy } : {}) }),
+		handler: async (args, ctx) => runSeatCommand(args, ctx, { backend, schedule, adapters, pins, authPath, fetchOptions, agy }),
 	});
 
 	// AC-026: computed once — pins and the startup problem are immutable.

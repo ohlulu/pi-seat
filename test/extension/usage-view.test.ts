@@ -21,6 +21,7 @@ import { createStoreSchedule } from "../../src/store/scheduler.ts";
 import { SPINNER_FRAMES, SPINNER_INTERVAL_MS } from "../../src/usage/render.ts";
 import {
 	AGY_NO_RESETS_TEXT,
+	AGY_LOADING_TEXT,
 	AGY_NO_SWITCH_TEXT,
 	IDLE_TICK_MS,
 	LOADING_TEXT,
@@ -120,6 +121,8 @@ function makeView(
 		/** Routes REQ-012's reset endpoints; usage requests still reach the fixture server. */
 		fetchImpl?: typeof fetch;
 		agy?: AgyRunner;
+		/** Counts agy lookups, which happen once per load. */
+		located?: { count: number };
 	} = {},
 ): Harness {
 	const backend = new InMemorySeatStorageBackend();
@@ -165,7 +168,14 @@ function makeView(
 			...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
 		},
 		resetRequestId: () => "req-view-1",
-		...(options.agy !== undefined ? { agy: options.agy } : {}),
+		...(options.agy !== undefined
+			? {
+					agy: () => {
+						if (options.located !== undefined) options.located.count += 1;
+						return options.agy;
+					},
+				}
+			: {}),
 		color: options.color ?? false,
 		now: () => new Date(harness.clock.ms),
 		timeZone: "UTC",
@@ -838,5 +848,40 @@ describe("REQ-016: the agy row in the view", () => {
 		expect(fetches).toBe(before);
 		expect(runs).toBe(1);
 		expect(JSON.stringify(h.backend.read((c) => decodeStore(c)))).toBe(store);
+	});
+
+	test("AC-054: a slow agy holds neither the keyboard nor the other accounts; r and closing kill it", async () => {
+		const signals: AbortSignal[] = [];
+		const located = { count: 0 };
+		const h = makeView({
+			auth: emptyAuthPath,
+			located,
+			// Never answers on its own: settles only when the view gives up on it.
+			agy: (signal) =>
+				new Promise((resolve) => {
+					signals.push(signal!);
+					signal!.addEventListener("abort", () => resolve({ ok: false, signedOut: false, error: "agy usage cancelled" }));
+				}),
+		});
+		h.view.start();
+		await h.settle();
+
+		const lines = h.view.render(100);
+		expect(lines.join("\n")).not.toContain(LOADING_TEXT);
+		expect(lines.some((l) => l.includes(AGY_LOADING_TEXT))).toBe(true);
+		expect(lines.indexOf("ANTIGRAVITY · agy CLI login")).toBeLessThan(lines.findIndex((l) => l.includes(AGY_LOADING_TEXT)));
+		// The keyboard is live: the cursor moves off the first row.
+		const first = marked(lines)[0];
+		h.view.handleInput("\x1b[B");
+		expect(marked(h.view.render(100))[0]).not.toBe(first);
+
+		// `r` abandons the running agy and looks agy up again.
+		h.view.handleInput("r");
+		await h.settle();
+		expect(signals.map((s) => s.aborted)).toEqual([true, false]);
+		expect(located.count).toBe(2);
+
+		h.view.dispose();
+		expect(signals[1]!.aborted).toBe(true);
 	});
 });

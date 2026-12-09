@@ -71,8 +71,14 @@ export type AgyResult =
 	/** `signedOut` is a state the user fixes in agy, not a failed read. */
 	| { ok: false; signedOut: boolean; error: string };
 
-/** One `agy usage` run. Never rejects. */
-export type AgyRunner = () => Promise<AgyResult>;
+/** One `agy usage` run. Never rejects. Aborting `signal` kills the run. */
+export type AgyRunner = (signal?: AbortSignal) => Promise<AgyResult>;
+
+/**
+ * Finds agy at the moment usage is read, so a Pi session sees an agy installed
+ * after it started, and a command that reads no usage never searches for one.
+ */
+export type AgyLocator = () => AgyRunner | undefined;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -153,6 +159,15 @@ function formatTimeout(ms: number): string {
 	return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`;
 }
 
+/** Escape sequences first, so no `[31m` residue is left once ESC itself is dropped. */
+const ESCAPE_SEQUENCE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_]?)/g;
+const CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** agy's stderr reaches the terminal inside seat's own rows; it must not be able to move the cursor or recolour them. */
+function printable(text: string): string {
+	return text.replace(ESCAPE_SEQUENCE, "").replace(CONTROL_CHAR, "");
+}
+
 /** Turn a finished `agy usage --json` run into a result. */
 export function classifyAgyRun(run: AgyExit, timeoutMs: number = AGY_TIMEOUT_MS): AgyResult {
 	if (run.timedOut) return { ok: false, signedOut: false, error: `agy usage timed out after ${formatTimeout(timeoutMs)}` };
@@ -163,7 +178,7 @@ export function classifyAgyRun(run: AgyExit, timeoutMs: number = AGY_TIMEOUT_MS)
 	if (run.stderr.includes(OUTDATED_MARKER)) return { ok: false, signedOut: false, error: `needs agy ${AGY_MIN_VERSION} or later` };
 	const first = run.stderr
 		.split("\n")
-		.map((line) => line.trim())
+		.map((line) => printable(line).trim())
 		.find((line) => line.length > 0);
 	const detail = first === undefined ? "" : `: ${redactTokenText(first.replace(/^Error:\s*/, "")).slice(0, 200)}`;
 	return { ok: false, signedOut: false, error: `agy usage exited with code ${run.code ?? "?"}${detail}` };
@@ -172,7 +187,10 @@ export function classifyAgyRun(run: AgyExit, timeoutMs: number = AGY_TIMEOUT_MS)
 export interface AgyRunOptions {
 	env?: Record<string, string | undefined>;
 	timeoutMs?: number;
+	signal?: AbortSignal;
 }
+
+const CANCELLED: AgyResult = { ok: false, signedOut: false, error: "agy usage cancelled" };
 
 /**
  * SIGKILL the child's whole process group. A wrapper script that does not
@@ -191,7 +209,12 @@ function killGroup(pid: number | undefined): void {
 /** Spawn `<executable> usage --json` and classify the outcome. Never rejects. */
 export function runAgyUsage(executable: string, options: AgyRunOptions = {}): Promise<AgyResult> {
 	const timeoutMs = options.timeoutMs ?? AGY_TIMEOUT_MS;
+	const signal = options.signal;
 	return new Promise((resolve) => {
+		if (signal?.aborted === true) {
+			resolve(CANCELLED);
+			return;
+		}
 		let child: ReturnType<typeof spawn>;
 		try {
 			child = spawn(executable, ["usage", "--json"], {
@@ -214,20 +237,25 @@ export function runAgyUsage(executable: string, options: AgyRunOptions = {}): Pr
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			signal?.removeEventListener("abort", cancel);
 			resolve(result);
 		};
-		// Timeout and overflow settle here, not on `close`: `close` waits for every
-		// holder of the pipes, which a stuck grandchild may never release.
-		const abandon = (exit: Pick<AgyExit, "timedOut" | "overflow">): void => {
+		// Timeout, overflow and cancel settle here, not on `close`: `close` waits
+		// for every holder of the pipes, which a stuck grandchild may never release.
+		const abandon = (result: AgyResult): void => {
 			killGroup(child.pid);
 			child.stdout?.destroy();
 			child.stderr?.destroy();
-			finish(classifyAgyRun({ code: null, stdout: "", stderr: "", ...exit }, timeoutMs));
+			finish(result);
 		};
-		const timer = setTimeout(() => abandon({ timedOut: true }), timeoutMs);
+		const cut = (exit: Pick<AgyExit, "timedOut" | "overflow">): void =>
+			abandon(classifyAgyRun({ code: null, stdout: "", stderr: "", ...exit }, timeoutMs));
+		const cancel = (): void => abandon(CANCELLED);
+		const timer = setTimeout(() => cut({ timedOut: true }), timeoutMs);
+		signal?.addEventListener("abort", cancel, { once: true });
 		const collect = (sink: Buffer[]) => (chunk: Buffer) => {
 			size += chunk.length;
-			if (size > AGY_MAX_OUTPUT_BYTES) abandon({ overflow: true });
+			if (size > AGY_MAX_OUTPUT_BYTES) cut({ overflow: true });
 			else sink.push(chunk);
 		};
 		child.stdout?.on("data", collect(stdout));
@@ -291,7 +319,7 @@ export function envAgyRunner(env: Record<string, string | undefined>): AgyRunner
 	if (SEAT_AGY_OFF.has(setting.toLowerCase())) return undefined;
 	const executable = isAbsolute(setting) ? setting : locateAgy(env);
 	if (executable === undefined) return undefined;
-	return () => runAgyUsage(executable, { env });
+	return (signal) => runAgyUsage(executable, { env, ...(signal !== undefined ? { signal } : {}) });
 }
 
 // --- rendering ----------------------------------------------------------------

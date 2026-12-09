@@ -33,7 +33,7 @@ import type { StoreSchedule } from "../store/scheduler.ts";
 import { decodeStore } from "../store/storage.ts";
 import { redactTokenText } from "../store/redact.ts";
 import { cellClip, stripAnsi, visibleCellWidth } from "../usage/cells.ts";
-import { ANTIGRAVITY } from "../usage/agy.ts";
+import { ANTIGRAVITY, type AgyLocator, type AgyRunner } from "../usage/agy.ts";
 import {
 	UsageReportRows,
 	collectUsage,
@@ -66,6 +66,8 @@ export const IDLE_TICK_MS = 20_000;
 export const VIEW_TITLE = "seat usage";
 export const VIEW_LEGEND = "↑↓ select · enter switch · x reset · r refresh · esc/q close";
 export const LOADING_TEXT = "loading usage…";
+/** Under the Antigravity header while the rest of the view is already usable. */
+export const AGY_LOADING_TEXT = "reading agy usage…";
 export const RESET_CHECKING_TEXT = "checking resets…";
 export const RESET_REDEEMING_TEXT = "using reset…";
 export const RESET_CONFIRM_TITLE = "Use this reset? It cannot be undone.";
@@ -92,7 +94,9 @@ export const GUTTER_CELLS = 2;
 export const MARK_SELECTED = "▌ ";
 export const MARK_PLAIN = "  ";
 
-export interface UsageViewDeps extends Omit<UsageCollectDeps, "store"> {
+export interface UsageViewDeps extends Omit<UsageCollectDeps, "store" | "agy" | "signal"> {
+	/** Called on every load, so the view picks up an agy installed after Pi started. */
+	agy?: AgyLocator;
 	/** The extension's store schedule: the view runs while requests resolve auth (DEC-013). */
 	schedule: StoreSchedule;
 	color?: boolean;
@@ -149,6 +153,12 @@ export class UsageView {
 	private timer: unknown;
 	private disposed = false;
 	private generation = 0;
+	/** This load's agy, shared by the section headers and the walk so they cannot disagree. */
+	private agy: AgyRunner | undefined;
+	/** The agy row is still out after the store providers' accounts are in. */
+	private agyPending = false;
+	/** Aborted by the next load or by closing: kills an agy nobody will read. */
+	private abort: AbortController | undefined;
 	private cachedWidth: number | undefined;
 	private cachedLines: string[] | undefined;
 
@@ -171,18 +181,22 @@ export class UsageView {
 		const set = this.deps.setInterval ?? ((fn, ms) => setInterval(fn, ms));
 		this.clearTimer();
 		if (this.disposed) return;
-		this.timer = this.loading
+		this.timer = this.busy
 			? set(() => {
-					if (this.disposed || !this.loading) return;
+					if (this.disposed || !this.busy) return;
 					this.frame += 1;
 					this.changed();
 				}, SPINNER_INTERVAL_MS)
 			: set(() => {
 					// Nothing fetched: only the clock moved, and the countdowns are
 					// computed at render time from it.
-					if (this.disposed || this.loading) return;
+					if (this.disposed || this.busy) return;
 					this.changed();
 				}, IDLE_TICK_MS);
+	}
+
+	private get busy(): boolean {
+		return this.loading || this.agyPending;
 	}
 
 	private clearTimer(): void {
@@ -196,6 +210,10 @@ export class UsageView {
 	private async load(status?: string): Promise<void> {
 		const generation = (this.generation += 1);
 		const previous = this.accounts[this.selected];
+		this.abort?.abort();
+		const abort = (this.abort = new AbortController());
+		this.agy = this.deps.agy?.();
+		this.agyPending = this.agy !== undefined;
 		this.loading = true;
 		this.error = undefined;
 		this.accounts = [];
@@ -209,13 +227,22 @@ export class UsageView {
 			// Sections are pure over that snapshot, so the headers are on screen from
 			// the first frame instead of arriving with the slowest account.
 			this.sections = this.sectionsFor(this.store);
-			const accounts = await collectUsage({ ...this.deps, store: this.store }, (account) => {
-				// A reload started (or the view closed) while this fetch was in
-				// flight: its accounts belong to a screen nobody is looking at.
-				if (this.disposed || generation !== this.generation) return;
-				this.accounts = [...this.accounts, account];
-				this.changed();
-			});
+			const { agy: _locator, ...deps } = this.deps;
+			const accounts = await collectUsage(
+				{ ...deps, store: this.store, signal: abort.signal, ...(this.agy !== undefined ? { agy: this.agy } : {}) },
+				(account) => {
+					// A reload started (or the view closed) while this fetch was in
+					// flight: its accounts belong to a screen nobody is looking at.
+					if (this.disposed || generation !== this.generation) return;
+					this.accounts = [...this.accounts, account];
+					if (account.provider === ANTIGRAVITY) this.agyArrived(previous);
+					this.changed();
+				},
+				() => {
+					if (this.disposed || generation !== this.generation) return;
+					this.ready(previous);
+				},
+			);
 			if (this.disposed || generation !== this.generation) return;
 			this.accounts = accounts;
 		} catch (error) {
@@ -226,10 +253,28 @@ export class UsageView {
 		// part-way (a foreign auth.json that is not a regular file is one real
 		// case) leaves the streamed accounts in place, and a cursor left pointing
 		// past them shows no marker and makes enter a silent no-op.
+		this.agyPending = false;
+		if (this.loading) this.ready(previous);
+		else {
+			this.retime();
+			this.changed();
+		}
+	}
+
+	/** The store providers' accounts are in: the keyboard is live, though agy may still be running. */
+	private ready(previous: UsageAccount | undefined): void {
 		this.selected = restoreCursor(this.accounts, previous, this.selected);
 		this.loading = false;
 		this.retime();
 		this.changed();
+	}
+
+	/** `r` on the agy row put the cursor on the last store row; give it back if it has not moved since. */
+	private agyArrived(previous: UsageAccount | undefined): void {
+		this.agyPending = false;
+		const last = this.accounts.length - 1;
+		if (previous?.provider === ANTIGRAVITY && this.selected === Math.max(0, last - 1)) this.selected = last;
+		this.retime();
 	}
 
 	handleInput(data: string): void {
@@ -413,6 +458,11 @@ export class UsageView {
 		});
 		for (const account of this.accounts) lines.push(...rows.account(account));
 		lines.push(...rows.rest());
+		// Only once the top spinner is gone; before that it already says "loading".
+		if (this.agyPending && !this.loading) {
+			const spinner = SPINNER_FRAMES[this.frame % SPINNER_FRAMES.length] ?? "";
+			lines.push(row([[`${" ".repeat(GUTTER_CELLS)}${spinner} ${AGY_LOADING_TEXT}`, DIM]]));
+		}
 
 		// Undimmed on purpose: in a pinned session this line is the only signal
 		// that Enter did anything, because the live dot cannot move.
@@ -453,6 +503,7 @@ export class UsageView {
 
 	dispose(): void {
 		this.disposed = true;
+		this.abort?.abort();
 		this.clearTimer();
 	}
 
@@ -463,7 +514,7 @@ export class UsageView {
 	}
 
 	private sectionsFor(store: SeatStore): UsageSection[] {
-		return usageSections(store, this.deps.pins, this.deps.agy);
+		return usageSections(store, this.deps.pins, this.agy);
 	}
 
 	private renderOptions(): RenderOptions {

@@ -19,7 +19,7 @@
  */
 
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, constants as osConstants } from "node:os";
 import { PROVIDER_IDS, type ProviderId, type SeatCredential, type SeatStore } from "../store/schema.ts";
 import { FileSeatStorageBackend, decodeStore, type SeatStorageBackend } from "../store/storage.ts";
 import { SelectorError, parseSelector, resolvePins, resolveSelection } from "../store/selector.ts";
@@ -45,7 +45,7 @@ import {
 } from "../extension/api-key.ts";
 import { parseCycleDate } from "../usage/cycle.ts";
 import type { UsageFetchOptions } from "../usage/fetch.ts";
-import { ANTIGRAVITY, envAgyRunner, type AgyRunner } from "../usage/agy.ts";
+import { ANTIGRAVITY, envAgyRunner, type AgyLocator } from "../usage/agy.ts";
 import { UsageReportRows, collectUsage, sectionSelection, selectionSummary, usageSections } from "../usage/report.ts";
 import type { RenderOptions } from "../usage/render.ts";
 import pkg from "../../package.json" with { type: "json" };
@@ -86,8 +86,8 @@ export interface CliDeps {
 	timeZone?: string;
 	/** Admin-key live-check URL override, for tests. */
 	adminVerifyUrl?: string;
-	/** `agy usage` (REQ-016); absent hides the Antigravity section. */
-	agy?: AgyRunner;
+	/** Finds agy for `seat usage` only (REQ-016); absent hides the Antigravity section. */
+	agy?: AgyLocator;
 }
 
 export function defaultDeps(): CliDeps {
@@ -120,13 +120,27 @@ export function defaultDeps(): CliDeps {
 		},
 		termWidth: process.stdout.columns || Number(process.env["COLUMNS"]) || 80,
 		color: Boolean(process.stdout.isTTY) && process.env["NO_COLOR"] === undefined,
-		...agyDeps(process.env),
+		agy: () => envAgyRunner(process.env),
 	};
 }
 
-function agyDeps(env: Record<string, string | undefined>): { agy?: AgyRunner } {
-	const agy = envAgyRunner(env);
-	return agy !== undefined ? { agy } : {};
+/**
+ * agy runs in its own process group so a timeout can kill all of it, which
+ * also puts it out of reach of the terminal's Ctrl-C. Forward the signal, then
+ * exit with the shell's code for it. Re-raising it instead is not enough: Bun
+ * delivers a self-sent signal late, after the cancelled walk has already exited 1.
+ */
+function forwardInterrupts(abort: AbortController): () => void {
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+	const release = (): void => {
+		for (const signal of signals) process.off(signal, handler);
+	};
+	const handler = (signal: NodeJS.Signals): void => {
+		abort.abort();
+		process.exit(128 + osConstants.signals[signal]);
+	};
+	for (const signal of signals) process.on(signal, handler);
+	return release;
 }
 
 async function readStdinLine(): Promise<string | undefined> {
@@ -560,7 +574,9 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 	const renderOptions: RenderOptions = { color: deps.color && !asJson, now: deps.now ?? (() => new Date()) };
 	// Provider sections come from the same snapshot as the walk, so a header can
 	// never describe a selection the bars underneath do not belong to.
-	const sections = usageSections(store, pins, deps.agy);
+	// Located here, not in defaultDeps: no other command should search PATH for agy.
+	const agy = deps.agy?.();
+	const sections = usageSections(store, pins, agy);
 	const rows = new UsageReportRows(sections, deps.termWidth, renderOptions);
 
 	// REQ-006: every stored profile, the built-in login credential, and Codex.
@@ -569,6 +585,8 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 	// Output is per account, as it lands — one slow account must not hold back
 	// the bars of the accounts that already answered.
 	let failed = false;
+	const abort = new AbortController();
+	const release = agy !== undefined ? forwardInterrupts(abort) : () => {};
 	const accounts = await collectUsage(
 		{
 			backend: deps.backend,
@@ -578,7 +596,7 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 			refreshFor: (provider) => toRefreshCallback(adapterFor(deps.adapters, provider)),
 			...(deps.fetchOptions !== undefined ? { fetchOptions: deps.fetchOptions } : {}),
 			...(deps.now !== undefined ? { now: deps.now } : {}),
-			...(deps.agy !== undefined ? { agy: deps.agy } : {}),
+			...(agy !== undefined ? { agy, signal: abort.signal } : {}),
 		},
 		(account) => {
 			if (!account.result.ok && account.result.failed) {
@@ -591,7 +609,7 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 			}
 			if (!asJson) for (const line of rows.account(account)) deps.io.out(line);
 		},
-	);
+	).finally(release);
 	if (!asJson) for (const line of rows.rest()) deps.io.out(line);
 
 	if (asJson) {

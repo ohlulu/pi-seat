@@ -70,6 +70,8 @@ function makeCli(
 		codexDefault?: string;
 		auth?: Record<string, unknown>;
 		agy?: AgyRunner;
+		/** Counts agy lookups: only `seat usage` may search for agy. */
+		located?: { count: number };
 	} = {},
 ): Cli {
 	const backend = new InMemorySeatStorageBackend();
@@ -131,7 +133,14 @@ function makeCli(
 		termWidth: 80,
 		color: false,
 		fetchOptions: { claudeUrl: options.claude ?? claudeUrl, codexUrl },
-		...(options.agy !== undefined ? { agy: options.agy } : {}),
+		...(options.agy !== undefined
+			? {
+					agy: () => {
+						if (options.located !== undefined) options.located.count += 1;
+						return options.agy;
+					},
+				}
+			: {}),
 	};
 	return cli;
 }
@@ -153,6 +162,16 @@ describe("usage", () => {
 		const at = human.out.indexOf("ANTIGRAVITY · agy CLI login");
 		expect(at).toBeGreaterThan(human.out.indexOf("OPENAI-CODEX · Pi built-in login"));
 		expect(human.out.slice(at).some((l) => l.includes("Gemini weekly"))).toBe(true);
+	});
+
+	test("REQ-016: only `seat usage` looks for agy, once per run", async () => {
+		const located = { count: 0 };
+		const cli = makeCli({ agy: async () => ({ ok: false, signedOut: true, error: "run agy to sign in" }), located });
+		expect(await cli.run("status", "--plain")).toBe(0);
+		expect(await cli.run("whoami")).toBe(0);
+		expect(located.count).toBe(0);
+		expect(await cli.run("usage", "--json")).toBe(0);
+		expect(located.count).toBe(1);
 	});
 
 	test("REQ-016: agy signed out exits 0; a broken agy exits 1 and says why on stderr", async () => {

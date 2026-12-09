@@ -118,6 +118,8 @@ export interface UsageCollectDeps {
 	now?: () => Date;
 	/** `agy usage` (REQ-016); absent when agy is not installed or is turned off. */
 	agy?: AgyRunner;
+	/** Aborted when nobody will read the result any more: kills a running agy. */
+	signal?: AbortSignal;
 }
 
 /** Codex carries its plan on the header row; Claude has nothing to add. */
@@ -328,7 +330,10 @@ function builtinAccount(provider: ProviderId, builtin: BuiltinUsageResult): Usag
 /**
  * Every stored profile plus each provider's built-in snapshot, in render
  * order. `onAccount` fires as each account resolves so a live view can paint
- * incrementally; the returned array is the same sequence.
+ * incrementally; the returned array is the same sequence. `onStoreAccounts`
+ * fires once, when every store provider's account is out and only the
+ * Antigravity row (REQ-016) may still be running: agy takes seconds, and a view
+ * need not hold its keyboard for it.
  *
  * Two phases, because the two halves of an account's usage have opposite
  * concurrency constraints (DEC-011):
@@ -352,9 +357,13 @@ function builtinAccount(provider: ProviderId, builtin: BuiltinUsageResult): Usag
 export async function collectUsage(
 	deps: UsageCollectDeps,
 	onAccount?: (account: UsageAccount) => void,
+	onStoreAccounts?: () => void,
 ): Promise<UsageAccount[]> {
 	const fetchOptions = deps.fetchOptions ?? {};
 	const slots = planSlots(deps);
+	// agy takes no lock and needs no prepared credential, and it is the slowest
+	// source (~2s), so it starts before Phase 1 rather than after it.
+	const agy = deps.agy !== undefined ? settleAccount(deps.agy(deps.signal).then(agyAccount)) : undefined;
 
 	// Phase 1, strictly one at a time. See the lock note above. Each profile is
 	// its own task, so a request queued behind the walk waits one refresh at most.
@@ -372,7 +381,7 @@ export async function collectUsage(
 
 	// Phase 2, all at once.
 	const pending = slots.map((slot, index): Promise<SettledAccount> => {
-		if (slot.kind === "agy") return settleAccount(deps.agy!().then(agyAccount));
+		if (slot.kind === "agy") return agy!;
 		if (slot.kind === "builtin") {
 			return settleAccount(builtinUsage(deps.authPath, slot.provider, fetchOptions).then((b) => builtinAccount(slot.provider, b)));
 		}
@@ -390,7 +399,13 @@ export async function collectUsage(
 	});
 
 	const accounts: UsageAccount[] = [];
-	for (const entry of pending) {
+	let storeDone = false;
+	for (const [index, entry] of pending.entries()) {
+		// agy is the last slot: every store provider's account is already out.
+		if (slots[index]!.kind === "agy") {
+			storeDone = true;
+			onStoreAccounts?.();
+		}
 		const settled = await entry;
 		// Re-thrown where a sequential walk would have surfaced it, so callers
 		// still see the first failure in render order.
@@ -399,6 +414,7 @@ export async function collectUsage(
 		accounts.push(settled.value);
 		onAccount?.(settled.value);
 	}
+	if (!storeDone) onStoreAccounts?.();
 
 	return accounts;
 }
