@@ -47,28 +47,23 @@ export const AGY_METERS = [
 	{ id: "3p-weekly", window: "weekly", label: "Claude weekly", slim: "C weekly" },
 ] as const;
 
-export interface AgyBucket {
+/** One known, enabled bucket, validated. */
+export interface AgyMeter {
 	id: string;
-	name?: string;
-	description?: string;
-	window?: string;
-	/** Share of the quota still available, 0–1. */
-	remaining_fraction?: number;
-	/** ISO 8601; the Unix epoch on a bucket that has not been used yet. */
-	reset_time?: string;
-	disabled?: boolean;
+	label: string;
+	slim: string;
+	/** Share of the quota used, 0–100. */
+	percent: number;
+	/** `null` for agy's "never used" epoch. */
+	resetsAt: Date | null;
+	periodMs: number;
 }
 
-export interface AgyGroup {
-	name?: string;
-	description?: string;
-	buckets: AgyBucket[];
-}
-
-/** `command.data` of `agy usage --json`, after validation. */
 export interface AgyUsage {
-	description?: string;
-	groups: AgyGroup[];
+	/** agy's own `command.data`, verbatim, for `--json`. */
+	data: Record<string, unknown>;
+	/** The known buckets in display order. */
+	meters: AgyMeter[];
 }
 
 export type AgyResult =
@@ -84,6 +79,13 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 const UNEXPECTED_OUTPUT = "unexpected agy usage output";
+const unexpected = (): AgyResult => ({ ok: false, signedOut: false, error: UNEXPECTED_OUTPUT });
+
+/** A reset time, or `null` for agy's "never used" epoch. */
+function agyResetDate(value: string): Date | null {
+	const date = parseResetDate(value);
+	return date !== null && date.getTime() > 0 ? date : null;
+}
 
 /**
  * Validate `agy usage --json` stdout. The whole reply is rejected on any known
@@ -95,39 +97,48 @@ export function parseAgyUsage(stdout: string): AgyResult {
 	try {
 		parsed = JSON.parse(stdout);
 	} catch {
-		return { ok: false, signedOut: false, error: UNEXPECTED_OUTPUT };
+		return unexpected();
 	}
 	const root = asRecord(parsed);
 	const command = asRecord(root?.["command"]);
 	const data = asRecord(command?.["data"]);
 	if (root?.["status"] !== "SUCCESS" || command?.["name"] !== "usage" || data === undefined || !Array.isArray(data["groups"])) {
-		return { ok: false, signedOut: false, error: UNEXPECTED_OUTPUT };
+		return unexpected();
 	}
-	const seen = new Set<string>();
+	const found = new Map<string, AgyMeter>();
 	for (const group of data["groups"] as unknown[]) {
 		const buckets = asRecord(group)?.["buckets"];
-		if (!Array.isArray(buckets)) return { ok: false, signedOut: false, error: UNEXPECTED_OUTPUT };
+		if (!Array.isArray(buckets)) return unexpected();
 		for (const raw of buckets as unknown[]) {
 			const bucket = asRecord(raw);
 			const id = bucket?.["id"];
-			if (bucket === undefined || typeof id !== "string") return { ok: false, signedOut: false, error: UNEXPECTED_OUTPUT };
-			const meter = AGY_METERS.find((m) => m.id === id);
-			if (meter === undefined || bucket["disabled"] === true) continue;
+			if (bucket === undefined || typeof id !== "string") return unexpected();
+			const spec = AGY_METERS.find((m) => m.id === id);
+			if (spec === undefined || bucket["disabled"] === true) continue;
 			const remaining = bucket["remaining_fraction"];
 			const reset = bucket["reset_time"];
-			const valid =
-				!seen.has(id) &&
-				bucket["window"] === meter.window &&
-				typeof remaining === "number" &&
-				remaining >= 0 &&
-				remaining <= 1 &&
-				(reset === undefined || (typeof reset === "string" && parseResetDate(reset) !== null));
-			if (!valid) return { ok: false, signedOut: false, error: UNEXPECTED_OUTPUT };
-			seen.add(id);
+			if (
+				found.has(id) ||
+				bucket["window"] !== spec.window ||
+				typeof remaining !== "number" ||
+				!(remaining >= 0 && remaining <= 1) ||
+				(reset !== undefined && (typeof reset !== "string" || parseResetDate(reset) === null))
+			) {
+				return unexpected();
+			}
+			found.set(id, {
+				id,
+				label: spec.label,
+				slim: spec.slim,
+				percent: (1 - remaining) * 100,
+				resetsAt: typeof reset === "string" ? agyResetDate(reset) : null,
+				periodMs: spec.window === "5h" ? SESSION_PERIOD_MS : WEEK_PERIOD_MS,
+			});
 		}
 	}
-	if (seen.size === 0) return { ok: false, signedOut: false, error: "agy reported no known quota buckets" };
-	return { ok: true, usage: data as unknown as AgyUsage };
+	const meters = AGY_METERS.flatMap((spec) => found.get(spec.id) ?? []);
+	if (meters.length === 0) return { ok: false, signedOut: false, error: "agy reported no known quota buckets" };
+	return { ok: true, usage: { data, meters } };
 }
 
 export interface AgyExit {
@@ -138,15 +149,17 @@ export interface AgyExit {
 	overflow?: boolean;
 }
 
+function formatTimeout(ms: number): string {
+	return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`;
+}
+
 /** Turn a finished `agy usage --json` run into a result. */
 export function classifyAgyRun(run: AgyExit, timeoutMs: number = AGY_TIMEOUT_MS): AgyResult {
-	if (run.timedOut) {
-		const limit = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`;
-		return { ok: false, signedOut: false, error: `agy usage timed out after ${limit}` };
-	}
-	if (run.overflow) return { ok: false, signedOut: false, error: UNEXPECTED_OUTPUT };
+	if (run.timedOut) return { ok: false, signedOut: false, error: `agy usage timed out after ${formatTimeout(timeoutMs)}` };
+	if (run.overflow) return unexpected();
 	if (run.code === 0) return parseAgyUsage(run.stdout);
-	if (run.stderr.includes(SIGNED_OUT_MARKER)) return { ok: false, signedOut: true, error: "run agy to sign in" };
+	// agy's signed-out exit is 1; the message under any other code is something else failing.
+	if (run.code === 1 && run.stderr.includes(SIGNED_OUT_MARKER)) return { ok: false, signedOut: true, error: "run agy to sign in" };
 	if (run.stderr.includes(OUTDATED_MARKER)) return { ok: false, signedOut: false, error: `needs agy ${AGY_MIN_VERSION} or later` };
 	const first = run.stderr
 		.split("\n")
@@ -161,27 +174,31 @@ export interface AgyRunOptions {
 	timeoutMs?: number;
 }
 
+/**
+ * SIGKILL the child's whole process group. A wrapper script that does not
+ * `exec` agy leaves agy holding the output pipes, so killing the wrapper alone
+ * would end nothing.
+ */
+function killGroup(pid: number | undefined): void {
+	if (pid === undefined) return;
+	try {
+		process.kill(-pid, "SIGKILL");
+	} catch {
+		// Already gone.
+	}
+}
+
 /** Spawn `<executable> usage --json` and classify the outcome. Never rejects. */
 export function runAgyUsage(executable: string, options: AgyRunOptions = {}): Promise<AgyResult> {
 	const timeoutMs = options.timeoutMs ?? AGY_TIMEOUT_MS;
 	return new Promise((resolve) => {
-		let settled = false;
-		const finish = (result: AgyResult): void => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			resolve(result);
-		};
-		const stdout: Buffer[] = [];
-		const stderr: Buffer[] = [];
-		let size = 0;
-		let timedOut = false;
-		let overflow = false;
 		let child: ReturnType<typeof spawn>;
 		try {
 			child = spawn(executable, ["usage", "--json"], {
 				// stdin closed: agy must never sit waiting for input under a usage view.
 				stdio: ["ignore", "pipe", "pipe"],
+				// Its own process group, so a timeout can kill everything it started.
+				detached: true,
 				// A usage read must not start an agy self-update.
 				env: { ...(options.env ?? process.env), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
 			});
@@ -189,18 +206,29 @@ export function runAgyUsage(executable: string, options: AgyRunOptions = {}): Pr
 			resolve({ ok: false, signedOut: false, error: `could not run agy: ${error instanceof Error ? error.message : String(error)}` });
 			return;
 		}
-		const timer = setTimeout(() => {
-			timedOut = true;
-			child.kill("SIGKILL");
-		}, timeoutMs);
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		let size = 0;
+		let settled = false;
+		const finish = (result: AgyResult): void => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(result);
+		};
+		// Timeout and overflow settle here, not on `close`: `close` waits for every
+		// holder of the pipes, which a stuck grandchild may never release.
+		const abandon = (exit: Pick<AgyExit, "timedOut" | "overflow">): void => {
+			killGroup(child.pid);
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			finish(classifyAgyRun({ code: null, stdout: "", stderr: "", ...exit }, timeoutMs));
+		};
+		const timer = setTimeout(() => abandon({ timedOut: true }), timeoutMs);
 		const collect = (sink: Buffer[]) => (chunk: Buffer) => {
 			size += chunk.length;
-			if (size > AGY_MAX_OUTPUT_BYTES) {
-				overflow = true;
-				child.kill("SIGKILL");
-				return;
-			}
-			sink.push(chunk);
+			if (size > AGY_MAX_OUTPUT_BYTES) abandon({ overflow: true });
+			else sink.push(chunk);
 		};
 		child.stdout?.on("data", collect(stdout));
 		child.stderr?.on("data", collect(stderr));
@@ -214,13 +242,7 @@ export function runAgyUsage(executable: string, options: AgyRunOptions = {}): Pr
 		child.on("close", (code) => {
 			finish(
 				classifyAgyRun(
-					{
-						code,
-						stdout: Buffer.concat(stdout).toString("utf8"),
-						stderr: Buffer.concat(stderr).toString("utf8"),
-						timedOut,
-						overflow,
-					},
+					{ code, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") },
 					timeoutMs,
 				),
 			);
@@ -239,9 +261,11 @@ function isExecutableFile(path: string): boolean {
 }
 
 /**
- * The `agy` executable: the first one on PATH, else the install locations
- * OpenUsage probes. The fallbacks matter when Pi was started with a minimal
- * PATH, as a GUI-launched terminal can be.
+ * The `agy` executable: the first one in an absolute PATH entry, else the
+ * install locations OpenUsage probes. Relative PATH entries (`.`, `bin`) are
+ * skipped on purpose, so the directory `seat` runs in cannot supply the agy it
+ * spawns. The fallbacks matter when Pi was started with a minimal PATH, as a
+ * GUI-launched terminal can be.
  */
 export function locateAgy(env: Record<string, string | undefined>, home: string = homedir()): string | undefined {
 	const dirs = (env["PATH"] ?? "").split(delimiter).filter((dir) => dir.length > 0 && isAbsolute(dir));
@@ -258,45 +282,22 @@ const SEAT_AGY_OFF = new Set(["0", "off", "false", "no"]);
 
 /**
  * The runner for this process, or `undefined` when there is no Antigravity
- * section to show. `SEAT_AGY=off` hides it; `SEAT_AGY=<path>` names the
- * executable, which the smoke test uses to stand in a fake agy.
+ * section to show. `SEAT_AGY=off` hides it; `SEAT_AGY=<absolute path>` names
+ * the executable, which the smoke test uses to stand in a fake agy. A relative
+ * path is ignored for the same reason relative PATH entries are.
  */
 export function envAgyRunner(env: Record<string, string | undefined>): AgyRunner | undefined {
-	const setting = env["SEAT_AGY"]?.trim();
-	if (setting !== undefined && SEAT_AGY_OFF.has(setting.toLowerCase())) return undefined;
-	const executable = setting !== undefined && setting.length > 0 ? setting : locateAgy(env);
+	const setting = env["SEAT_AGY"]?.trim() ?? "";
+	if (SEAT_AGY_OFF.has(setting.toLowerCase())) return undefined;
+	const executable = isAbsolute(setting) ? setting : locateAgy(env);
 	if (executable === undefined) return undefined;
 	return () => runAgyUsage(executable, { env });
 }
 
 // --- rendering ----------------------------------------------------------------
 
-/** A reset time, or `null` for agy's "never used" epoch and anything unreadable. */
-export function agyResetDate(value: string | undefined): Date | null {
-	const date = parseResetDate(value);
-	return date !== null && date.getTime() > 0 ? date : null;
-}
-
-/** The known buckets in `AGY_METERS` order, skipping disabled ones. */
-export function agyBuckets(usage: AgyUsage): { meter: (typeof AGY_METERS)[number]; bucket: AgyBucket }[] {
-	const all = usage.groups.flatMap((group) => group.buckets);
-	const rows: { meter: (typeof AGY_METERS)[number]; bucket: AgyBucket }[] = [];
-	for (const meter of AGY_METERS) {
-		const bucket = all.find((b) => b.id === meter.id && b.disabled !== true);
-		if (bucket !== undefined) rows.push({ meter, bucket });
-	}
-	return rows;
-}
-
 export function renderAgyUsage(layout: Layout, usage: AgyUsage, options: RenderOptions): string[] {
-	return agyBuckets(usage).map(({ meter, bucket }) =>
-		meterLine(
-			layout,
-			layout.labelW >= LABEL_W ? meter.label : meter.slim,
-			(1 - (bucket.remaining_fraction ?? 1)) * 100,
-			agyResetDate(bucket.reset_time),
-			options,
-			meter.window === "5h" ? SESSION_PERIOD_MS : WEEK_PERIOD_MS,
-		),
+	return usage.meters.map((meter) =>
+		meterLine(layout, layout.labelW >= LABEL_W ? meter.label : meter.slim, meter.percent, meter.resetsAt, options, meter.periodMs),
 	);
 }

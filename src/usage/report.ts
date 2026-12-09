@@ -49,14 +49,22 @@ export type UsageProvider = ProviderId | typeof ANTIGRAVITY;
 /** The Antigravity account row: whichever account agy itself is signed into. */
 export const AGY_ACCOUNT_NAME = "agy";
 
-export type UsageAccountResult =
-	| { ok: true; usage: ClaudeUsage | CodexUsage | AgyUsage }
-	/** `failed` distinguishes "we could not read it" (CLI exit 1) from an
-	 * expected state like Pi's own token having expired. `unmetered` marks a
-	 * working credential that simply has no plan meters: an API key (REQ-013).
-	 * `detail` adds a second plain hint row; `link` adds a hint row that is a
-	 * hyperlink. */
-	| { ok: false; hint: string; failed: boolean; unmetered?: true; detail?: string; link?: { text: string; href: string } };
+/** `failed` distinguishes "we could not read it" (CLI exit 1) from an
+ * expected state like Pi's own token having expired. `unmetered` marks a
+ * working credential that simply has no plan meters: an API key (REQ-013).
+ * `detail` adds a second plain hint row; `link` adds a hint row that is a
+ * hyperlink. */
+export type UsageFailure = {
+	ok: false;
+	hint: string;
+	failed: boolean;
+	unmetered?: true;
+	detail?: string;
+	link?: { text: string; href: string };
+};
+
+export type UsageAccountResult = { ok: true; usage: ClaudeUsage | CodexUsage } | UsageFailure;
+export type AgyAccountResult = { ok: true; usage: AgyUsage } | UsageFailure;
 
 /** Anthropic exposes no balance API (DEC-015); the Console billing page is where it lives. */
 export const CONSOLE_BILLING_URL = "https://platform.claude.com/settings/billing";
@@ -67,8 +75,6 @@ export const API_KEY_USAGE_HINT = "API key — no plan meters";
 export const API_KEY_BALANCE_LINK = { text: "balance: platform.claude.com/settings/billing", href: CONSOLE_BILLING_URL } as const;
 
 interface UsageAccountFields {
-	/** `builtin` for a credential seat does not own: Pi's auth.json login, or agy's own. */
-	kind: "profile" | "builtin";
 	/** Profile label, or the built-in display name. */
 	name: string;
 	/** Store label, absent for the built-in snapshot. */
@@ -76,13 +82,17 @@ interface UsageAccountFields {
 	aliases: string[];
 	/** Trailing state word on the account header. */
 	note: string;
-	result: UsageAccountResult;
 }
 
 /** Discriminated on `provider`, so code that needs a store provider must rule Antigravity out first. */
 export type UsageAccount =
-	| (UsageAccountFields & { provider: ProviderId })
-	| (UsageAccountFields & { provider: typeof ANTIGRAVITY });
+	| (UsageAccountFields & {
+			provider: ProviderId;
+			/** `builtin` is Pi's auth.json login, which seat reads but never owns. */
+			kind: "profile" | "builtin";
+			result: UsageAccountResult;
+	  })
+	| (UsageAccountFields & { provider: typeof ANTIGRAVITY; kind: "agy"; result: AgyAccountResult });
 
 export interface UsageCollectDeps {
 	backend: SeatStorageBackend;
@@ -130,18 +140,19 @@ export type UsageSection =
  * The provider sections, in walk order. Pure over the store snapshot, so a
  * view can paint its headers before a single usage request has landed — and so
  * a provider with no accounts at all still says what it is using. Antigravity
- * comes last, and only when the caller has an agy to run.
+ * comes last, and only when there is an agy to run — the same `agy` the walk
+ * gets, so the header and the row cannot disagree.
  */
 export function usageSections(
 	store: SeatStore,
 	pins: Partial<Record<ProviderId, string>>,
-	options: { antigravity?: boolean } = {},
+	agy?: AgyRunner,
 ): UsageSection[] {
 	const sections: UsageSection[] = PROVIDER_IDS.map((provider) => ({
 		provider,
 		selection: resolveSelection(store, provider, pins[provider]),
 	}));
-	if (options.antigravity === true) sections.push({ provider: ANTIGRAVITY });
+	if (agy !== undefined) sections.push({ provider: ANTIGRAVITY });
 	return sections;
 }
 
@@ -243,11 +254,10 @@ function planSlots(deps: UsageCollectDeps): Slot[] {
  * expired token, so it is not a failed read.
  */
 function agyAccount(result: AgyResult): UsageAccount {
-	const common = { provider: ANTIGRAVITY, kind: "builtin", name: AGY_ACCOUNT_NAME } as const;
-	if (result.ok) return { ...common, aliases: [], note: "", result: { ok: true, usage: result.usage } };
+	const common = { provider: ANTIGRAVITY, kind: "agy", name: AGY_ACCOUNT_NAME, aliases: [] as string[] } as const;
+	if (result.ok) return { ...common, note: "", result: { ok: true, usage: result.usage } };
 	return {
 		...common,
-		aliases: [],
 		note: result.signedOut ? "signed out" : "unavailable",
 		result: { ok: false, hint: result.error, failed: !result.signedOut },
 	};
@@ -399,16 +409,15 @@ export function renderAccountBlock(layout: Layout, account: UsageAccount, option
 	// even when the selection points at it. An API key works without meters.
 	const dot = live && (account.result.ok || account.result.unmetered === true);
 	const lines = [accountLine(layout, account.name, account.aliases, dot, account.note, options)];
-	if (account.result.ok) {
-		const usage = account.result.usage;
+	if (account.provider === ANTIGRAVITY && account.result.ok) {
+		lines.push(...renderAgyUsage(layout, account.result.usage, options));
+	} else if (account.provider !== ANTIGRAVITY && account.result.ok) {
 		lines.push(
-			...(account.provider === ANTIGRAVITY
-				? renderAgyUsage(layout, usage as AgyUsage, options)
-				: account.provider === "anthropic"
-					? renderClaudeUsage(layout, usage as ClaudeUsage, options)
-					: renderCodexUsage(layout, usage as CodexUsage, options)),
+			...(account.provider === "anthropic"
+				? renderClaudeUsage(layout, account.result.usage as ClaudeUsage, options)
+				: renderCodexUsage(layout, account.result.usage as CodexUsage, options)),
 		);
-	} else {
+	} else if (!account.result.ok) {
 		lines.push(hintLine(layout, account.result.hint, options));
 		if (account.result.detail !== undefined) lines.push(hintLine(layout, account.result.detail, options));
 		const link = account.result.link;

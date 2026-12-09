@@ -463,7 +463,7 @@ export class UsageView {
 	}
 
 	private sectionsFor(store: SeatStore): UsageSection[] {
-		return usageSections(store, this.deps.pins, { antigravity: this.deps.agy !== undefined });
+		return usageSections(store, this.deps.pins, this.deps.agy);
 	}
 
 	private renderOptions(): RenderOptions {

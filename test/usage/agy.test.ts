@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	AGY_MIN_VERSION,
-	agyResetDate,
 	classifyAgyRun,
 	envAgyRunner,
 	locateAgy,
@@ -60,15 +59,23 @@ function usageOf(stdout: string): AgyUsage {
 }
 
 describe("parseAgyUsage", () => {
-	test("reads command.data, not the text table", () => {
+	test("reads command.data, not the text table; meters come out validated and in display order", () => {
 		const usage = usageOf(FIXTURE);
-		expect(usage.groups.map((g) => g.name)).toEqual(["Gemini Models", "Claude and GPT models"]);
-		expect(usage.groups[0]!.buckets.map((b) => b.id)).toEqual(["gemini-weekly", "gemini-5h"]);
+		expect(usage.data).toEqual(JSON.parse(FIXTURE).command.data);
+		expect(usage.meters.map((m) => [m.id, Math.round(m.percent), m.resetsAt?.toISOString() ?? null])).toEqual([
+			["gemini-5h", 1, "2026-12-09T19:02:02.000Z"],
+			["gemini-weekly", 34, "2026-12-15T09:30:35.000Z"],
+			// The Unix epoch is agy's "never used", not a date.
+			["3p-5h", 0, null],
+			["3p-weekly", 0, null],
+		]);
 	});
 
 	test("an unknown bucket id is kept for --json and does not fail the reply", () => {
 		const stdout = fixtureWith((data) => data.groups[0]!.buckets.push({ id: "gemini-future", window: "daily", remaining_fraction: 7 }));
-		expect(usageOf(stdout).groups[0]!.buckets.map((b) => b.id)).toContain("gemini-future");
+		const usage = usageOf(stdout);
+		expect(JSON.stringify(usage.data)).toContain("gemini-future");
+		expect(usage.meters.map((m) => m.id)).not.toContain("gemini-future");
 	});
 
 	test.each([
@@ -136,18 +143,17 @@ describe("renderAgyUsage", () => {
 			}
 		}
 	});
-
-	test("agyResetDate treats the Unix epoch as no reset", () => {
-		expect(agyResetDate("1970-01-01T00:00:00Z")).toBeNull();
-		expect(agyResetDate(undefined)).toBeNull();
-		expect(agyResetDate("2026-12-15T09:30:35Z")?.toISOString()).toBe("2026-12-15T09:30:35.000Z");
-	});
 });
 
 describe("classifyAgyRun", () => {
 	test("signed out is its own state, worded as the fix", () => {
 		const stderr = "\nError: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n";
 		expect(classifyAgyRun({ code: 1, stdout: "", stderr })).toEqual({ ok: false, signedOut: true, error: "run agy to sign in" });
+	});
+
+	test("the sign-in message under any exit but 1 is a failure, not signed out", () => {
+		const stderr = "Error: Please sign in to view account usage.\n";
+		expect(classifyAgyRun({ code: 2, stdout: "", stderr })).toMatchObject({ ok: false, signedOut: false });
 	});
 
 	test("an agy without the usage subcommand names the minimum version", () => {
@@ -204,6 +210,20 @@ describe("runAgyUsage", () => {
 		expect(Date.now() - started).toBeLessThan(5_000);
 	});
 
+	test("a wrapper that does not exec agy still times out on time, and its child dies with it", async () => {
+		const dir = tempDir();
+		const pidFile = join(dir, "pid");
+		// The grandchild inherits stdout, so the pipe stays open after the wrapper dies.
+		const agy = fakeAgy(`sleep 30 & echo $! > "${pidFile}"; wait`, dir);
+		const started = Date.now();
+		// Long enough for a fresh script to start and write its pid; far short of the 30s sleep.
+		expect(await runAgyUsage(agy, { timeoutMs: 2_000 })).toEqual({ ok: false, signedOut: false, error: "agy usage timed out after 2s" });
+		expect(Date.now() - started).toBeLessThan(4_000);
+		const pid = Number(readFileSync(pidFile, "utf8"));
+		await new Promise((r) => setTimeout(r, 100));
+		expect(() => process.kill(pid, 0)).toThrow();
+	});
+
 	test("a missing executable resolves, never rejects", async () => {
 		const missing = join(tempDir(), "agy");
 		expect(await runAgyUsage(missing)).toEqual({ ok: false, signedOut: false, error: `agy not found at ${missing}` });
@@ -237,5 +257,11 @@ describe("locating agy", () => {
 		const runner = envAgyRunner({ SEAT_AGY: agy, PATH: "/usr/bin:/bin" });
 		expect(runner).toBeDefined();
 		expect((await runner!()).ok).toBe(false);
+	});
+
+	test("a relative SEAT_AGY is ignored, like a relative PATH entry", () => {
+		const runner = envAgyRunner({ SEAT_AGY: "./evil.sh", PATH: tempDir() });
+		// Falls through to discovery; with nothing on PATH only a machine-wide agy could answer.
+		if (runner !== undefined) expect(locateAgy({ PATH: tempDir() })).toBeDefined();
 	});
 });

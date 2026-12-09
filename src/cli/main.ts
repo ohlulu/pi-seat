@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 /**
  * seat CLI entry (REQ-003, REQ-006, REQ-007).
  *
@@ -560,7 +560,7 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 	const renderOptions: RenderOptions = { color: deps.color && !asJson, now: deps.now ?? (() => new Date()) };
 	// Provider sections come from the same snapshot as the walk, so a header can
 	// never describe a selection the bars underneath do not belong to.
-	const sections = usageSections(store, pins, { antigravity: deps.agy !== undefined });
+	const sections = usageSections(store, pins, deps.agy);
 	const rows = new UsageReportRows(sections, deps.termWidth, renderOptions);
 
 	// REQ-006: every stored profile, the built-in login credential, and Codex.
@@ -584,8 +584,7 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 			if (!account.result.ok && account.result.failed) {
 				failed = true;
 				if (asJson) {
-					const who =
-						account.kind === "builtin" && account.provider !== ANTIGRAVITY ? `${account.name} built-in` : account.name;
+					const who = account.kind === "builtin" ? `${account.name} built-in` : account.name;
 					deps.io.err(`seat: ${who}: unavailable — ${account.result.hint}`);
 					return;
 				}
@@ -621,7 +620,7 @@ async function cmdUsage(rest: string[], deps: CliDeps): Promise<number> {
 		}
 		// agy's own `command.data`, as the other keys carry their provider's payload.
 		const agy = accounts.find((a) => a.provider === ANTIGRAVITY);
-		if (agy?.result.ok === true) json[ANTIGRAVITY] = agy.result.usage;
+		if (agy?.provider === ANTIGRAVITY && agy.result.ok) json[ANTIGRAVITY] = agy.result.usage.data;
 		deps.io.out(JSON.stringify(json, null, 2));
 	}
 	return failed ? EXIT_FAIL : EXIT_OK;

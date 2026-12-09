@@ -276,7 +276,7 @@ describe("AC-051/052: the Antigravity section (REQ-016)", () => {
 		expect(runs).toHaveLength(1);
 		expect(accounts.map((a) => `${a.provider}:${a.name}`)).toEqual(["anthropic:work", "antigravity:agy"]);
 
-		const sections = usageSections(store, {}, { antigravity: true });
+		const sections = usageSections(store, {}, async () => parseAgyUsage(AGY_FIXTURE));
 		expect(sections.map((s) => s.provider)).toEqual(["anthropic", "openai-codex", "antigravity"]);
 		const options = { color: false, now: () => new Date("2026-12-09T15:00:00Z"), timeZone: "UTC" };
 		const rows = new UsageReportRows(sections, 80, options);

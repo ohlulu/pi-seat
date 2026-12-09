@@ -85,7 +85,7 @@ Ownership fencing——lock compromised 後禁止 commit，失鎖狀態下寫入
 
 ### DEC-004: CLI runtime 與 width 計算
 
-- Choice: CLI 以 bun 直跑 TS（shim: `#!/usr/bin/env bun`）；cell width 自行移植 Python 的 `cell_width`（East Asian W/F = 2，Ambiguous = 1，約 30 行 + 對照測試），不引入 string-width 或 pi-tui 依賴。
+- Choice: CLI 以 bun 直跑 TS（shim: `#!/usr/bin/env -S bun --no-env-file`，`--no-env-file` 的原因見 DEC-018）；cell width 自行移植 Python 的 `cell_width`（East Asian W/F = 2，Ambiguous = 1，約 30 行 + 對照測試），不引入 string-width 或 pi-tui 依賴。
 - Rationale: NFR-001 的啟動預算容不下重依賴；Ambiguous=1 的行為必須與 Python 版完全一致，第三方套件對 Ambiguous 的處理不受控。
 - Satisfies: REQ-006, NFR-001。
 
@@ -99,7 +99,7 @@ Ownership fencing——lock compromised 後禁止 commit，失鎖狀態下寫入
 
 - Choice: repo 常駐 `~/Developer/ohlulu/pi-seat`；本機 dogfooding 以 local package path 載入（settings.json packages 條目）；對外發佈 npm `pi-seat`（`pi install npm:pi-seat`），Pi 套件以 peerDependencies `*` 由 pi runtime 提供（同 pi-accounts pattern）。發佈程序見 [RELEASING.md](./RELEASING.md)。
 - **CLI 是選配，不是安裝的一部分**：extension 對 `src/cli/` 零 import（唯一的 `spawn` 在 `open-browser.ts`，是 OAuth 開瀏覽器），且功能面完全對等——login / use / rm / rename / status / whoami / usage 兩邊都有。唯一的例外是 banked reset：只能在互動式 view 使用，CLI 只顯示張數（[DEC-014](#dec-014-banked-reset-是-view-的-inline-state)）。CLI 只多兩件 extension 結構上做不到的事：`--plain` / `--json`（NFR-001 的 prompt segment 用途，`--plain` 與 `--json` 在 extension 裡一次都沒出現），以及不開 session 查額度。
-- 取得 CLI 的建議方式是 link `pi install` 已經放好的 `~/.pi/agent/npm/node_modules/.bin/seat`（實測存在且可執行，shebang `#!/usr/bin/env bun`），而不是 `bun add -g pi-seat`——後者會下載同一個套件的第二份拷貝，唯一產出只是一個落在 PATH 上的 symlink，之後兩份都要各自更新。Pi 不把自己的 `.bin` 整個加進 PATH 是對的：那裡還有 `acorn`、`jiti`、`yaml` 這些傳遞依賴的 bin，整包曝露會污染 shell。README 也不得假設 `~/.pi/agent/bin` 存在或在 PATH 上——那是 operator 自訂目錄，實測兩台機器的 PATH 設定就不一致。
+- 取得 CLI 的建議方式是 link `pi install` 已經放好的 `~/.pi/agent/npm/node_modules/.bin/seat`（實測存在且可執行，shebang 見 DEC-004），而不是 `bun add -g pi-seat`——後者會下載同一個套件的第二份拷貝，唯一產出只是一個落在 PATH 上的 symlink，之後兩份都要各自更新。Pi 不把自己的 `.bin` 整個加進 PATH 是對的：那裡還有 `acorn`、`jiti`、`yaml` 這些傳遞依賴的 bin，整包曝露會污染 shell。README 也不得假設 `~/.pi/agent/bin` 存在或在 PATH 上——那是 operator 自訂目錄，實測兩台機器的 PATH 設定就不一致。
 - History: 原判斷「不發 npm（個人工具，發佈成本無收益）」，後由使用者拍板改為發佈。README 原本把 `bun add -g pi-seat` 與 `pi install` 並列為必要步驟，2026-08 改為選配：對只在 pi session 裡用 `/seat` 的使用者，那一行是純粹多餘的。
 
 ### DEC-007: In-session usage view 復用 usage 純模組
@@ -215,7 +215,8 @@ Ownership fencing——lock compromised 後禁止 commit，失鎖狀態下寫入
 - Rationale: (a) 把 agy 的 credential 拿到別的工具用違反 Antigravity ToS §6，OpenUsage 在 v0.8.1 就是為此拿掉這條路（PR #1751）。(b) 使用者選擇唯讀：多帳號要新的 login 流程與 schema 變更，工作量約三倍；另有一則未親自驗證的 Google 論壇回覆說包裝 agy 給第三方 app 在 consumer plan 上「not supported」，替多個帳號代管 agy 登入比在本機讀使用者自己的登入更接近那個情境。(c) pi-seat 本來就沒有背景 polling，每次執行都是使用者主動查看，已符合 Google 的 polling 指引（antigravity-cli#2053）；cache 的反對理由同 DEC-011 (d)。(d) 表格是給人看的百分比字串，`command.data` 有 bucket id、`window` 與精確的 `remaining_fraction`。
 - Bucket 表、最低版本 1.5.22、兩個 stderr 訊號（`Please sign in to view account usage`、`unexpected argument "usage"`）與 30s timeout 沿用 OpenUsage 的 `AntigravityCLI` / `AntigravityUsageMapper`（MIT，attribution 見 NOTICE）。一處不同：OpenUsage 只在登入時檢查版本，seat 沒有登入流程，所以太舊的 agy 由 `usage` 子指令本身的錯誤訊息辨識。
 - 實測（2026-12-09，agy 1.5.25）：已登入時 exit 0、wall time 2.25s、`num_turns: 0`；空的臨時 HOME（`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`）模擬未登入時 exit 1、stdout 空、stderr `Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.`；錯誤 flag 時 exit 2。未使用的 bucket 回報 `remaining_fraction: 1` 與 epoch reset。輸出沒有 email 或方案名稱。
-- Process：spawn 時 stdin 是 `ignore`，等待輸入的 agy 因此不會卡住 view；帶 `AGY_CLI_DISABLE_AUTO_UPDATE=true`；timeout 或輸出超過 4 MB 時 SIGKILL；runner 永不 reject，所以 DEC-011 的收割順序不受影響。定位是幾個 `stat`，不影響 NFR-001 的冷啟預算。`SEAT_AGY=<path>` 讓 smoke 用一個重播 fixture 的假 agy，不碰真機的 Google 帳號。和端點 override 不同，這個變數不需要 loopback 限制：能設環境變數的人本來就能執行任意程式，且這個路徑不帶任何 seat 的 credential。
+- Process：spawn 時 stdin 是 `ignore`，等待輸入的 agy 因此不會卡住 view；帶 `AGY_CLI_DISABLE_AUTO_UPDATE=true`；agy 跑在自己的 process group（`detached`）。Timeout 或輸出超過 4 MB 時，對整個 group 送 SIGKILL、destroy 本端 pipe，並當場回報，不等 `close`：`close` 要等所有持有 pipe 的程序結束，而沒有 `exec` 的 wrapper 被殺之後，它啟動的程序仍可能一直持有 stdout（review 實測：`sleep 4` 的 wrapper 讓 500ms timeout 拖到 4.2s）。Runner 永不 reject，所以 DEC-011 的收割順序不受影響。定位是幾個 `stat`，不影響 NFR-001 的冷啟預算。
+- Env 是 executable 的來源，所以它的來源必須可信。`SEAT_AGY=<絕對路徑>` 讓 smoke 用一個重播 fixture 的假 agy，不碰真機的 Google 帳號。這個變數不像端點 override 那樣限制成 loopback，前提是只有能啟動 seat 的人能設定它。這個前提原本不成立：Bun 預設載入 cwd 的 `.env`，review 實測在一個目錄放 `.env`（`SEAT_AGY=./evil.sh`）後在那裡執行 `seat`，`evil.sh` 就被執行了。因此 CLI 的 shebang 加上 `--no-env-file`（同時讓 repo 的 `.env` 無法改 `PI_SEAT`、`PI_CODING_AGENT_DIR`），`SEAT_AGY` 與 `PATH` 只接受絕對路徑。Extension 跑在 Pi 的 node runtime 上，Pi 1.8.0 的 dist 沒有任何 dotenv 載入，不受影響。`env -S` 需要 macOS 或 GNU coreutils 8.30 以上。
 - Satisfies: REQ-016, REQ-006, REQ-010。
 
 ## Related
