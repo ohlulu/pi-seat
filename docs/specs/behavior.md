@@ -199,7 +199,9 @@ The view SHALL let the user move a selection between accounts with `↑`/`↓` (
 
 Switching from the view SHALL NOT refetch usage——liveness 是 store 的事實，不是計量結果的事實；重讀 store 就足以讓點移位。Walk order SHALL NOT be re-sorted in place（重排會把區塊從游標底下抽走），下一次 refresh 或重開才收斂。WHERE the target provider has an env pin, the view SHALL show [AC-016](#req-003-global-default-selection) 的 pin notice inline——pin 不可變，點不會動，那列文字是使用者唯一的回饋。
 
-The view SHALL float over the transcript as a framed overlay no taller than the terminal（上下各留一列），標題在上框線。帳號與 section 超出可用高度時捲動；狀態列、按鍵說明與 reset 確認固定在框內底部，任何捲動位置都看得到。`↑`/`↓` 先把選取帳號被切掉的部分捲出來再移動游標；游標在第一個或最後一個帳號時，則捲出其上方或下方剩下的列，所以只用方向鍵就看得到全部。`PgUp`/`PgDn` 與 fullscreen 模式的滑鼠滾輪也能捲動，但不移動游標：Mac 筆電鍵盤沒有 PgUp/PgDn，滾輪也只有 fullscreen 模式會送來。被切掉的列以 `▲ N more · ↑`、`▼ N more · ↓` 標示。
+The view SHALL float over the transcript as a framed overlay no taller than the terminal（上下各留一列），標題在上框線。帳號與 section 超出可用高度時捲動；狀態列、按鍵說明與 reset 確認固定在框內底部，任何捲動位置都看得到。`↑`/`↓` 先把選取帳號被切掉的部分捲出來再移動游標；游標在第一個或最後一個帳號時，則捲出其上方或下方剩下的列，所以只用方向鍵就看得到全部。`PgUp`/`PgDn` 與 fullscreen 模式的滑鼠滾輪也能捲動，但不移動游標：Mac 筆電鍵盤沒有 PgUp/PgDn，滾輪也只有 fullscreen 模式會送來。它們可以把選取帳號捲出畫面；這時下一個方向鍵、`enter` 或 `x` 只把它捲回來，不移動、不切換、不開 reset，所以任何按鍵都不會作用在看不到的帳號上。Refresh 期間帳號暫時清空，回來之後畫面重新對準選取帳號。被切掉的列以 `▲ N more · ↑`、`▼ N more · ↓` 標示。
+
+Reset 確認開著時，body 可以讓出整個框，讓確認完整顯示。終端機矮到連確認都放不下時（約 12 列以下），框內只留帳號那列與 `too short to confirm here · enlarge the window, or esc to keep it`，`y` SHALL be ignored：[REQ-012](#req-012-banked-reset-from-the-usage-view) 要求送出前看得到要用掉的是哪一張，被切掉一半的確認不算。`n`/`esc` 照常保留券。
 
 Key recognition SHALL go through pi-tui's `matchesKey`, never through literal escape-sequence comparison：Pi 協商 Kitty keyboard protocol（見 [architecture.md §DEC-010](../architecture.md#dec-010-key-辨識一律走-pi-tui-的-matcheskey)），協商成功的終端上 esc 與 enter 以 CSI-u 抵達。游標 SHALL always point at an existing account，包含 walk 中途抛錯、帳號清單變短的情況。
 
@@ -212,7 +214,7 @@ Destructive operations (`rm`, `login`) SHALL NOT be reachable from the view：�
 | AC-023 | view 已載入，provider 有多個帳號 | `↓` 移到另一個帳號後按 `enter` | store default 更新為該帳號；section header 與 live dot 隨之更新；**零新增 usage 請求**；區塊不改排序。Pinned session：default 寫入但點不動，並顯示 pin notice |
 | AC-024 | 終端已協商 Kitty keyboard protocol（esc = `esc [ 27 u`、enter = `esc [ 13 u`） | 按下 esc / enter / ↑ / ↓ | 與 legacy encoding 行為完全相同。方向鍵不得被讀成 close |
 | AC-025 | reload 已串流出部分帳號後抛錯（例：auth.json 不是 regular file） | view 重畫 | 游標仍指向存活的帳號（同一帳號優先，否則 clamp）；marker 不得消失，`enter` 不得静默無效 |
-| AC-055 | 終端機比 view 矮（例：100×18） | 開 `/seat`，按 `↓` 到底，再按 `↑` 回頂端；或用滾輪、`PgDn` 捲動 | view 是置中、有框的 overlay，總高不超過終端機高度 − 2；按鍵說明一直在框內底部；`↓` 捲得到最後一個 meter，`↑` 回得到第一個 section header，游標所在帳號一直在可視範圍內；滾輪與 `PgDn` 不移動游標，下一次方向鍵把游標帶回畫面；寬度 2–120 都沒有列溢出 |
+| AC-055 | 終端機比 view 矮（例：100×18） | 開 `/seat`，按 `↓` 到底，再按 `↑` 回頂端；或用滾輪、`PgDn` 捲動 | view 是置中、有框的 overlay，總高不超過終端機高度 − 2；按鍵說明一直在框內底部；`↓` 捲得到最後一個 meter，`↑` 回得到第一個 section header，游標所在帳號一直在可視範圍內；滾輪與 `PgDn` 不移動游標，往任一方向的下一個方向鍵、`enter` 或 `x` 只把游標捲回畫面，不移動、不切換；在下方帳號按 `r`，帳號載回後游標仍在畫面內；reset 確認在 10 列高的終端機上顯示 too-short 提示且 `y` 無效，12 列時完整顯示；寬度 2–120 都沒有列溢出 |
 
 ### REQ-011: Pace-coloured meters
 
@@ -292,7 +294,7 @@ WHERE the official Antigravity CLI (`agy`) is installed, the CLI and the usage v
 - Display：section header 是 `ANTIGRAVITY · agy CLI login`，底下一列帳號 `agy`（輸出沒有 email 或方案名稱）。Meter 是已知的 bucket，依序為 `gemini-5h`、`gemini-weekly`、`gemini-argon-wtu-weekly`（只出現在部分 Pro 帳號）、`3p-5h`、`3p-weekly`，標籤是 `Gemini 5h`、`Gemini weekly`、`Argon weekly`、`Claude 5h`、`Claude weekly`，窄版 label 欄改用 `G 5h`、`G weekly`、`A weekly`、`C 5h`、`C weekly`。有回報就畫，包含未使用的 bucket。用量是 `(1 − remaining_fraction) × 100`；`disabled: true` 的 bucket 不畫；不認得的 bucket id 不畫但留在 `--json`。`reset_time` 是 Unix epoch（未使用的 bucket）時不顯示 reset 欄，也不算 pace。窗長來自 `window`（5h / 7d），所以 [REQ-011](#req-011-pace-coloured-meters) 的 pace 顏色照常適用。成功取得額度時這列亮點（agy 用的就是這個帳號）；未登入與失敗都是空心點。
 - View：store provider 的帳號到齊後 view 就可以操作，不等 agy；agy 還在跑時 Antigravity header 下方是 `reading agy usage…`。游標可以停在 `agy` 列。`enter` 只在狀態列說明 Antigravity 跟著 agy 自己的登入、要在 agy 切換；`x` 只說明沒有 banked reset。兩者都不寫 store、不發 request、不重跑 agy。
 - `--json`：成功時多一個 `antigravity` key，內容是驗證過的 `command.data`（其他 key 也是各自 provider 的原始 payload）。未登入或失敗時沒有這個 key。
-- Failure：agy 以 exit 1 並在 stderr 說 `Please sign in to view account usage` 時，該列是 `signed out`，提示 `run agy to sign in`，不算 failure（跟 Pi 內建 token 過期一樣是使用者要處理的狀態）。下列狀況則算 failure（CLI exit 1），該列用一行說明取代 meter：agy 太舊而認不得 `usage`（`needs agy 1.5.22 or later`）、其他非 0 exit（引用 stderr 第一個非空行，先移除 escape sequence 與控制字元再 redaction，agy 的輸出因此無法移動游標或改 seat 的顏色）、timeout、無法解析的輸出、已知 bucket 格式不符（window 不對、`remaining_fraction` 不在 0–1、reset 時間無法解析、重複 id），以及一個已知 bucket 都沒有。已知 bucket 有任何一個格式不符時整份拒絕：只畫一部分的 block 會看起來像完整的。
+- Failure：agy 以 exit 1 並在 stderr 說 `Please sign in to view account usage` 時，該列是 `signed out`，提示 `run agy to sign in`，不算 failure（跟 Pi 內建 token 過期一樣是使用者要處理的狀態）。下列狀況則算 failure（CLI exit 1），該列用一行說明取代 meter：agy 太舊而認不得 `usage`（`needs agy 1.5.22 or later`）、其他非 0 exit（引用 stderr 第一個非空行，先移除 escape sequence 與控制字元再 redaction，agy 的輸出因此無法移動游標或改 seat 的顏色）、timeout、無法解析的輸出、已知 bucket 格式不符（window 不對、`remaining_fraction` 不在 0–1、reset 時間無法解析、重複 id），以及一個已知 bucket 都沒有。已知且未 `disabled` 的 bucket 有任何一個格式不符時整份拒絕：只畫一部分的 block 會看起來像完整的。`disabled: true` 的 bucket 在驗證之前就略過，它的其他欄位不影響結果。
 
 | AC | Given | When | Then |
 |---|---|---|---|

@@ -166,6 +166,8 @@ export class UsageView {
 	private agy: AgyRunner | undefined;
 	/** The agy row is still out after the store providers' accounts are in. */
 	private agyPending = false;
+	/** `r` was pressed on the agy row and the cursor has not been moved since. */
+	private returnToAgy = false;
 	/** Aborted by the next load or by closing: kills an agy nobody will read. */
 	private abort: AbortController | undefined;
 	private cachedWidth: number | undefined;
@@ -223,6 +225,7 @@ export class UsageView {
 		const abort = (this.abort = new AbortController());
 		this.agy = this.deps.agy?.();
 		this.agyPending = this.agy !== undefined;
+		this.returnToAgy = previous?.provider === ANTIGRAVITY;
 		this.loading = true;
 		this.error = undefined;
 		this.accounts = [];
@@ -244,7 +247,7 @@ export class UsageView {
 					// flight: its accounts belong to a screen nobody is looking at.
 					if (this.disposed || generation !== this.generation) return;
 					this.accounts = [...this.accounts, account];
-					if (account.provider === ANTIGRAVITY) this.agyArrived(previous);
+					if (account.provider === ANTIGRAVITY) this.agyArrived();
 					this.changed();
 				},
 				() => {
@@ -280,11 +283,11 @@ export class UsageView {
 		this.changed();
 	}
 
-	/** `r` on the agy row put the cursor on the last store row; give it back if it has not moved since. */
-	private agyArrived(previous: UsageAccount | undefined): void {
+	/** `r` on the agy row put the cursor on the last store row; give it back unless the user moved it. */
+	private agyArrived(): void {
 		this.agyPending = false;
-		const last = this.accounts.length - 1;
-		if (previous?.provider === ANTIGRAVITY && this.selected === Math.max(0, last - 1)) this.selected = last;
+		if (this.returnToAgy) this.selected = this.accounts.length - 1;
+		this.returnToAgy = false;
 		this.retime();
 	}
 
@@ -310,7 +313,7 @@ export class UsageView {
 	private handleResetInput(data: string): void {
 		const flow = this.reset;
 		if (flow === undefined || flow.phase === "redeeming") return; // a sent redeem cannot be called back
-		if (flow.phase === "confirm" && matchesKey(data, "y")) {
+		if (flow.phase === "confirm" && isConfirmKey(data)) {
 			void this.redeem(flow);
 			return;
 		}
@@ -389,6 +392,7 @@ export class UsageView {
 		const next = Math.min(this.accounts.length - 1, Math.max(0, this.selected + delta));
 		if (next === this.selected) return;
 		this.selected = next;
+		this.returnToAgy = false;
 		this.changed();
 	}
 
@@ -509,6 +513,11 @@ export class UsageView {
 		return !this.loading && this.reset === undefined;
 	}
 
+	/** The open reset flow's phase; the overlay holds back `y` when it cannot show the whole confirmation. */
+	get resetPhase(): ResetFlow["phase"] | undefined {
+		return this.reset?.phase;
+	}
+
 	get selectedIndex(): number {
 		return this.selected;
 	}
@@ -608,6 +617,11 @@ export function isPageDownKey(data: string): boolean {
 
 export function isEnterKey(data: string): boolean {
 	return matchesKey(data, Key.enter);
+}
+
+/** `y` on a reset confirmation spends the reset. */
+export function isConfirmKey(data: string): boolean {
+	return matchesKey(data, "y");
 }
 
 /** `x` opens the reset flow; `r` is taken by refresh. */

@@ -12,15 +12,31 @@
  * selected account, then move the cursor, and past the first or last account
  * they reveal the rows above or below it. A Mac laptop keyboard has no
  * PgUp/PgDn, so those are aliases only, as is the mouse wheel, which only
- * fullscreen mode delivers.
+ * fullscreen mode delivers. Both can scroll the cursor out of sight; then the
+ * next arrow, enter or `x` only brings it back, so no key acts on an account
+ * the user cannot see.
+ *
+ * A reset confirmation is irreversible and must name what it spends (REQ-012),
+ * so when the terminal is too short to show all of it, `y` is held back and
+ * the footer says why.
  *
  * Pi-free like the view itself: it takes the terminal's row count as a
  * function, so a test can drive it at any size.
  */
 
 import { cellClip, stripAnsi, visibleCellWidth } from "../usage/cells.ts";
-import { BOLD, CYAN, DIM, RESET } from "../usage/render.ts";
-import { isDownKey, isPageDownKey, isPageUpKey, isUpKey, type UsageView, type UsageViewParts } from "./usage-view.ts";
+import { BOLD, CYAN, DIM, RESET, YELLOW } from "../usage/render.ts";
+import {
+	isConfirmKey,
+	isDownKey,
+	isEnterKey,
+	isPageDownKey,
+	isPageUpKey,
+	isResetKey,
+	isUpKey,
+	type UsageView,
+	type UsageViewParts,
+} from "./usage-view.ts";
 
 /** Wide enough for the richest meter tier plus the cursor gutter, with room to spare. */
 export const OVERLAY_WIDTH = 76;
@@ -31,6 +47,7 @@ const MIN_FRAMED_WIDTH = 8;
 
 export const MORE_ABOVE = (rows: number): string => `▲ ${rows} more · ↑`;
 export const MORE_BELOW = (rows: number): string => `▼ ${rows} more · ↓`;
+export const RESET_TOO_SHORT_TEXT = "too short to confirm here · enlarge the window, or esc to keep it";
 
 /** The pi-tui overlay options this component is drawn with. */
 export const OVERLAY_OPTIONS = { anchor: "center", width: OVERLAY_WIDTH, margin: OVERLAY_MARGIN } as const;
@@ -39,6 +56,8 @@ interface Layout {
 	parts: UsageViewParts;
 	/** Footer rows that fit, last ones first. */
 	pinned: string[];
+	/** An open reset confirmation does not fit, so `y` is held back. */
+	confirmBlocked: boolean;
 	indicatorRows: number;
 	height: number;
 	total: number;
@@ -90,25 +109,39 @@ export class UsageOverlay {
 				? { selected: { start: Math.max(0, raw.selected.start - lead), end: raw.selected.end - lead } }
 				: {}),
 		};
-		// Footer first: it is never scrolled, so the body gets what is left. On a
+		// Footer first: it is never scrolled, so the body gets what is left. An
+		// open reset flow owns the keyboard, so it may take the whole window. On a
 		// terminal too short for all of it, its last rows win: the legend, or the
-		// reset flow's keys.
+		// reset flow's keys; a confirmation that cannot show what it spends gives
+		// way to a notice instead.
 		const footer = [...(parts.status !== undefined ? [parts.status] : []), ...parts.tail];
-		const chrome = 3; // top border, rule, bottom border
-		const pinned = footer.slice(Math.max(0, footer.length - Math.max(0, maxRows - chrome - 1)));
-		const budget = Math.max(1, maxRows - chrome - pinned.length);
+		const phase = this.view.resetPhase;
+		const minBody = phase === undefined ? 1 : 0;
+		const room = Math.max(0, maxRows - 3); // top border, rule, bottom border
+		const confirmBlocked = phase === "confirm" && footer.length > room;
+		const pinned = confirmBlocked
+			? [parts.tail[0] ?? "", this.paint(RESET_TOO_SHORT_TEXT, YELLOW)].slice(Math.max(0, 2 - room))
+			: footer.slice(Math.max(0, footer.length - Math.max(0, room - minBody)));
+		const budget = Math.max(minBody, room - pinned.length);
 		const total = parts.body.length;
 		const scrolls = total > budget;
 		const indicatorRows = scrolls && budget > 2 ? 2 : 0;
 		const height = scrolls ? budget - indicatorRows : total;
 
-		// Follow the cursor when it moved; leave a wheel or PgDn scroll alone.
-		if (parts.selected !== undefined && this.view.selectedIndex !== this.followed) {
+		// Follow the cursor when it moved; leave a wheel or PgDn scroll alone. A
+		// reload empties the body before the accounts stream back, so a selection
+		// that vanished is followed afresh when it returns, at whatever index.
+		if (parts.selected === undefined) this.followed = -1;
+		else if (this.view.selectedIndex !== this.followed) {
 			this.offset = revealRange(this.offset, height, parts.selected.start, parts.selected.end);
 			this.followed = this.view.selectedIndex;
 		}
 		this.offset = Math.max(0, Math.min(this.offset, total - height));
-		return { parts, pinned, indicatorRows, height, total };
+		return { parts, pinned, confirmBlocked, indicatorRows, height, total };
+	}
+
+	private paint(text: string, code: string): string {
+		return this.view.color ? `${code}${text}${RESET}` : text;
 	}
 
 	render(width: number): string[] {
@@ -118,8 +151,7 @@ export class UsageOverlay {
 		}
 		const inner = width - 4;
 		const { parts, pinned, indicatorRows, height } = this.layout(width);
-		const color = this.view.color;
-		const paint = (text: string, code: string): string => (color ? `${code}${text}${RESET}` : text);
+		const paint = (text: string, code: string): string => this.paint(text, code);
 		const fit = (line: string): string => {
 			const clipped = visibleCellWidth(line) > inner ? cellClip(stripAnsi(line), inner) : line;
 			return clipped + " ".repeat(Math.max(0, inner - visibleCellWidth(clipped)));
@@ -155,15 +187,26 @@ export class UsageOverlay {
 
 	handleInput(data: string): void {
 		const now = this.layout(this.width);
+		if (now.confirmBlocked && isConfirmKey(data)) return;
 		const up = isUpKey(data);
-		if (up || isDownKey(data)) {
+		const arrow = up || isDownKey(data);
+		const selected = now.parts.selected;
+		if (
+			this.view.navigable &&
+			selected !== undefined &&
+			(arrow || isEnterKey(data) || isResetKey(data)) &&
+			(selected.end <= this.offset || selected.start >= this.offset + now.height)
+		) {
+			this.offset = revealRange(this.offset, now.height, selected.start, selected.end);
+			return;
+		}
+		if (arrow) {
 			const delta = up ? -1 : 1;
 			if (!this.view.navigable) {
 				this.scrollBy(now, delta);
 				return;
 			}
 			const index = this.view.selectedIndex;
-			const selected = now.parts.selected;
 			// At the first or last account the cursor cannot move, so the arrow
 			// reveals the rest of the body on that side instead.
 			const start = index === 0 ? 0 : (selected?.start ?? 0);
