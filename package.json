@@ -1,6 +1,6 @@
 {
 	"name": "pi-seat",
-	"version": "0.7.1",
+	"version": "0.8.0",
 	"type": "module",
 	"description": "Named multi-account manager for Pi: exclusive profile store for OAuth grants and Anthropic API keys, per-session pinning via PI_SEAT, and terminal usage meters for Anthropic, OpenAI Codex and Antigravity",
 	"license": "MIT",
