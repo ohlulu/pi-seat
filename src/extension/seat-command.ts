@@ -20,6 +20,7 @@ import { apiKeyCredential, assertApiKeyProvider, assertNoSecretArguments, takeAp
 import { SecretInput } from "./secret-input.ts";
 import { openBrowser, type BrowserOpener } from "./open-browser.ts";
 import { UsageView } from "./usage-view.ts";
+import { OVERLAY_OPTIONS, UsageOverlay } from "./usage-overlay.ts";
 import {
 	CommandError,
 	DEFAULT_KEYWORD,
@@ -139,16 +140,22 @@ async function showUsage(ctx: ExtensionCommandContext, deps: SeatCommandDeps): P
 				{ onChange: () => tui.requestRender(), onClose: () => done(undefined) },
 			);
 			view.start();
+			const overlay = new UsageOverlay(view, () => tui.terminal.rows);
 			return {
-				render: (width: number) => view!.render(width),
+				render: (width: number) => overlay.render(width),
 				handleInput: (data: string) => {
-					view!.handleInput(data);
+					overlay.handleInput(data);
 					tui.requestRender();
 				},
+				// Pi 1.x routes fullscreen mouse events here; the 0.84 types this repo
+				// builds against predate the API, so the event is typed structurally.
+				handleMouse: (event: { type: string; wheelDelta?: number }) => overlay.handleMouse(event),
 				invalidate: () => view!.invalidate(),
 				dispose: () => view!.dispose(),
 			};
-		});
+			// Floating over the transcript rather than in the editor's place, where a
+			// view taller than the terminal lost its bottom rows (DEC-007).
+		}, { overlay: true, overlayOptions: OVERLAY_OPTIONS });
 	} finally {
 		// Pi disposes the component on close, but only once the factory has
 		// returned; dispose is idempotent, so claim the spinner either way.

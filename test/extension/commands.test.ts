@@ -41,6 +41,8 @@ interface FakeCtx {
 	confirmAnswer: boolean;
 	/** Components opened through ui.custom, in order. */
 	customs: FakeComponent[];
+	/** The options each ui.custom call was given, in order. */
+	customOptions: unknown[];
 	renderRequests: number;
 	/** Closes the open component the way `done()` would. */
 	close?: () => void;
@@ -60,10 +62,11 @@ function fakeCtx(mode: FakeMode = "rpc"): FakeCtx {
 		confirmCalls: [],
 		confirmAnswer: true,
 		customs: [],
+		customOptions: [],
 		renderRequests: 0,
 		ctx: undefined as never,
 	};
-	const tui = { requestRender: () => void (state.renderRequests += 1) };
+	const tui = { requestRender: () => void (state.renderRequests += 1), terminal: { rows: 40 } };
 	state.ctx = {
 		mode,
 		hasUI: true,
@@ -77,8 +80,12 @@ function fakeCtx(mode: FakeMode = "rpc"): FakeCtx {
 			},
 			input: async () => undefined,
 			select: async () => undefined,
-			custom: async (factory: (t: unknown, theme: unknown, kb: unknown, done: (r: unknown) => void) => FakeComponent) =>
+			custom: async (
+				factory: (t: unknown, theme: unknown, kb: unknown, done: (r: unknown) => void) => FakeComponent,
+				options?: unknown,
+			) =>
 				new Promise((resolve) => {
+					state.customOptions.push(options);
 					let component: FakeComponent | undefined;
 					const done = (result: unknown) => {
 						resolve(result);
@@ -143,6 +150,9 @@ describe("AC-018 / AC-019: /seat status routing", () => {
 		expect(frame).toContain("ANTHROPIC · work (pin)"); // REQ-010 section header
 		expect(frame).toContain("█"); // meters actually drawn
 		expect(frame).toContain("esc/q close");
+		// AC-055: a floating overlay, framed, never the editor's slot.
+		expect(f.customOptions[0]).toMatchObject({ overlay: true, overlayOptions: { anchor: "center" } });
+		expect(frame.replace(/\x1b\[[0-9;]*m/g, "").startsWith("┌─ seat usage ")).toBe(true);
 
 		f.customs[0]!.handleInput?.("q");
 		await running; // AC-018: q closes, and the command returns
