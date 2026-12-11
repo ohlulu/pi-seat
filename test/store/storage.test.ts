@@ -39,6 +39,16 @@ function backend(dir: string, options?: FileSeatStorageOptions): FileSeatStorage
 	return new FileSeatStorageBackend(join(dir, "seat.json"), options);
 }
 
+const TAKEOVER_WORKER = new URL("./takeover-worker.ts", import.meta.url).pathname;
+
+// proper-lockfile keeps one lock record per path per process: an in-process
+// takeover replaces the paused writer's record, its mtime updater is never
+// cleared, and it throws ENOENT into a later test once the temp dir is gone.
+function takeOverFromAnotherProcess(path: string, contents: string): void {
+	const proc = Bun.spawnSync(["bun", TAKEOVER_WORKER, path], { stdin: Buffer.from(contents), stderr: "pipe" });
+	if (proc.exitCode !== 0) throw new Error(`takeover worker exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+}
+
 describe("defaultSeatStorePath", () => {
 	test("PI_CODING_AGENT_DIR wins; falls back to ~/.pi/agent", () => {
 		expect(defaultSeatStorePath({ PI_CODING_AGENT_DIR: "/synthetic/dir" })).toBe("/synthetic/dir/seat.json");
@@ -172,7 +182,7 @@ describe("DEC-003: no commit after compromise (T033, T040 regressions)", () => {
 					// like T007's utimes trick) and another process takes over,
 					// rotates the credential, and releases.
 					rmSync(`${path}.lock`, { recursive: true, force: true });
-					new FileSeatStorageBackend(path).withLock(() => ({ result: undefined, next: storeWithProfile("rt-rotated") }));
+					takeOverFromAnotherProcess(path, storeWithProfile("rt-rotated"));
 					// The paused writer now resumes and tries to commit stale state.
 					return { result: undefined, next: storeWithProfile("rt-stale-clobber") };
 				}),
@@ -257,10 +267,7 @@ describe("DEC-003: no commit after compromise (T033, T040 regressions)", () => {
 			const slowWriter = backend(dir, {
 				onBeforeRename: () => {
 					rmSync(`${path}.lock`, { recursive: true, force: true });
-					new FileSeatStorageBackend(path).withLock(() => ({
-						result: undefined,
-						next: storeWithProfile("rt-rotated"),
-					}));
+					takeOverFromAnotherProcess(path, storeWithProfile("rt-rotated"));
 				},
 			});
 
@@ -282,10 +289,7 @@ describe("DEC-003: no commit after compromise (T033, T040 regressions)", () => {
 			const slowWriter = new FileSeatStorageBackend(path, {
 				onBeforeRename: () => {
 					rmSync(`${path}.lock`, { recursive: true, force: true });
-					new FileSeatStorageBackend(path).withLock(() => ({
-						result: undefined,
-						next: storeWithProfile("rt-rotated"),
-					}));
+					takeOverFromAnotherProcess(path, storeWithProfile("rt-rotated"));
 				},
 			});
 
